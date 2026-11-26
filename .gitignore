@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+# build output of the Rust branch, if it is checked out in the same folder
+target/
+dist/
+shots/
+docs/
