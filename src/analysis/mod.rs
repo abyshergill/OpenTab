@@ -1,4 +1,5 @@
 //! Statistical analyses. Each analysis takes a worksheet + parameters and yields output blocks.
+pub mod extra;
 pub mod graphs;
 pub mod misc;
 pub mod models;
@@ -27,13 +28,13 @@ pub enum Comparison { None, Tukey, Fisher, Bonferroni }
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     // Stat > Basic
-    Descriptive, Tally, OneSampleT, TwoSampleT, PairedT, OneProp, TwoProp, Correlation, Covariance, Normality, ChiSquare, Variances,
-    // Regression / ANOVA
-    Regression, FittedLine, OneWayAnova, TwoWayAnova,
+    Descriptive, Tally, OneSampleZ, OneSampleT, TwoSampleT, PairedT, OneProp, TwoProp, Correlation, Covariance, Normality, OutlierTest, ChiSquare, Variances,
+    // Regression / ANOVA / DOE / Multivariate / Reliability
+    Regression, FittedLine, OneWayAnova, TwoWayAnova, FactorialAnova, PCA, WeibullAnalysis,
     // Nonparametric
     MannWhitney, KruskalWallis, Wilcoxon,
-    // Quality
-    RunChart, IMR, XbarR, XbarS, PChart, CChart, Capability, Pareto,
+    // Quality & MSA
+    RunChart, IMR, XbarR, XbarS, PChart, NPChart, CChart, UChart, Capability, CapabilitySixpack, GageRR, Pareto,
     // Time series
     TimeSeriesPlot, MovingAverage, ExpSmooth, Acf,
     // Graph
@@ -49,7 +50,10 @@ impl Kind {
     pub fn title(&self) -> &'static str {
         use Kind::*;
         match self {
-            Descriptive => "Display Descriptive Statistics", Tally => "Tally Individual Variables", OneSampleT => "1-Sample t", TwoSampleT => "2-Sample t",
+            Descriptive => "Display Descriptive Statistics", Tally => "Tally Individual Variables", OneSampleZ => "1-Sample Z", OneSampleT => "1-Sample t", TwoSampleT => "2-Sample t",
+            OutlierTest => "Outlier Test (Grubbs)", FactorialAnova => "Analyze Factorial Design (DOE)", PCA => "Principal Components Analysis",
+            WeibullAnalysis => "Distribution Analysis (Weibull)", NPChart => "NP Chart", UChart => "U Chart",
+            CapabilitySixpack => "Capability Sixpack (Normal)", GageRR => "Gage R&R Study (Crossed)",
             PairedT => "Paired t", OneProp => "1 Proportion", TwoProp => "2 Proportions", Correlation => "Correlation", Covariance => "Covariance",
             Normality => "Normality Test", ChiSquare => "Chi-Square Test for Association", Variances => "Test for Equal Variances",
             Regression => "Regression", FittedLine => "Fitted Line Plot", OneWayAnova => "One-Way ANOVA", TwoWayAnova => "Two-Way ANOVA",
@@ -67,7 +71,16 @@ impl Kind {
         match self {
             Descriptive => "Mean, standard deviation, quartiles, skewness and more for one or more columns.",
             Tally => "Counts, percents and cumulative percents of each distinct value.",
+            OneSampleZ => "Test a population mean and confidence interval using a known standard deviation σ.",
             OneSampleT => "Test whether a mean differs from a target and get a confidence interval.",
+            OutlierTest => "Grubbs' test to detect extreme outliers in normal samples with critical bounds plot.",
+            FactorialAnova => "Fit main effects and 2-way interactions with coded effects and Pareto of Standardized Effects.",
+            PCA => "Eigenvalues, explained variance, loadings, scree plot and PC2 vs PC1 score plot.",
+            WeibullAnalysis => "Fit 2-parameter Weibull lifetime distribution (β, η, MTTF, B10/B50/B90) and reliability curves.",
+            NPChart => "Control chart for number of defectives per subgroup.",
+            UChart => "Control chart for defects per inspection unit across variable sample sizes.",
+            CapabilitySixpack => "All-in-one SPC control charts, normality test, run chart and Cp/Cpk/Pp/Ppk capability summary.",
+            GageRR => "Crossed ANOVA Measurement Systems Analysis (%Contribution, %StudyVar, %Tolerance, ndc and 4 MSA plots).",
             TwoSampleT => "Compare the means of two independent groups.",
             PairedT => "Compare two measurements taken on the same units.",
             OneProp => "Test or estimate a single proportion from counts of events.",
@@ -85,13 +98,13 @@ impl Kind {
             KruskalWallis => "Non-parametric comparison of several groups.",
             Wilcoxon => "Non-parametric test of a median using signed ranks.",
             RunChart => "Plot data in time order with a runs test for randomness.",
-            IMR => "Individuals and moving range control charts.",
+            IMR => "Individuals and moving range control charts with Minitab special-cause tests.",
             XbarR => "Subgroup mean and range control charts.",
             XbarS => "Subgroup mean and standard-deviation control charts.",
             PChart => "Control chart for proportion defective.",
             CChart => "Control chart for count of defects per unit.",
             Capability => "Cp, Cpk, Pp, Ppk and expected defect rates against specifications.",
-            Pareto => "Rank categories by frequency with a cumulative percentage line.",
+            Pareto => "Rank categories by frequency with a cumulative percentage curve and dual axis.",
             TimeSeriesPlot => "Line plot of one or more series in time order.",
             MovingAverage => "Smooth a series with a moving average and report accuracy.",
             ExpSmooth => "Smooth a series with single exponential smoothing.",
@@ -170,7 +183,13 @@ impl Kind {
         match self {
             Descriptive => vec![slot('a', "Variables", true, true), slot('c', "By variable (optional)", false, false)],
             Tally => vec![slot('a', "Variables", true, false)],
-            OneSampleT | Wilcoxon => vec![slot('a', "Samples in columns", true, true)],
+            OneSampleZ | OneSampleT | Wilcoxon => vec![slot('a', "Samples in columns", true, true)],
+            OutlierTest | WeibullAnalysis | PCA => vec![slot('a', "Variables", true, true)],
+            FactorialAnova => vec![slot('a', "Response (Y)", false, true), slot('b', "Factors (2 or more)", true, false)],
+            GageRR => vec![slot('a', "Measurement data", false, true), slot('c', "Part numbers", false, false), slot('d', "Operators", false, false)],
+            CapabilitySixpack => vec![slot('a', "Variable", false, true)],
+            NPChart => vec![slot('a', "Number of defectives", false, true), slot('b', "Subgroup sizes (optional)", false, true)],
+            UChart => vec![slot('a', "Number of defects", false, true), slot('b', "Inspection units / subgroup sizes (optional)", false, true)],
             TwoSampleT | MannWhitney => if p.stacked {
                 vec![slot('a', "Response (stacked)", false, true), slot('c', "Subscripts (groups)", false, false)]
             } else { vec![slot('a', "Sample 1", false, true), slot('b', "Sample 2", false, true)] },
@@ -260,6 +279,8 @@ pub struct Params {
     pub overlay: bool,
     /// Bar chart: bars show a function of a variable instead of counts.
     pub bars_fn: bool,
+    /// Gage R&R process tolerance (USL − LSL), optional.
+    pub tolerance: String,
 }
 
 impl Params {
@@ -271,10 +292,14 @@ impl Params {
             lsl: String::new(), usl: String::new(), target: String::new(), comparison: Comparison::Tukey,
             events1: 10.0, trials1: 50.0, events2: 15.0, trials2: 50.0, p0: 0.5,
             dist: 0, stat: ColStat::Mean, effect: 1.0, sigma: 1.0, power: 0.9, nsample: 20.0, ss_mode: 0,
-            variant: 0, overlay: false, bars_fn: false,
+            variant: 0, overlay: false, bars_fn: false, tolerance: String::new(),
         };
         match kind {
-            Kind::Capability | Kind::Descriptive => p.flag1 = true,
+            Kind::Capability | Kind::Descriptive | Kind::FactorialAnova | Kind::PCA => p.flag1 = true,
+            Kind::CapabilitySixpack => { p.flag1 = true; p.subgroup = 1; }
+            Kind::NPChart => { p.subgroup = 50; }
+            Kind::UChart => { p.subgroup = 1; }
+            Kind::OutlierTest => { p.alpha = 0.05; }
             Kind::BarChart => p.stat = ColStat::Sum,
             Kind::Regression => { p.flag1 = true; }
             Kind::FittedLine => { p.flag1 = true; }
@@ -320,12 +345,15 @@ pub fn group_data(ws: &Worksheet, resp: usize, factor: usize) -> Result<Vec<(Str
     if out.is_empty() { Err("No complete data found for the selected columns.".into()) } else { Ok(out) }
 }
 
+/// Required single column from an optional slot.
+pub fn opt(c: Option<usize>, msg: &str) -> Result<usize, String> { c.ok_or_else(|| msg.to_string()) }
 pub fn need(cond: bool, msg: &str) -> Result<(), String> { if cond { Ok(()) } else { Err(msg.to_string()) } }
 pub fn first(p: &[usize], what: &str) -> Result<usize, String> { p.first().copied().ok_or_else(|| format!("Select a column for “{what}”.")) }
 
 pub fn run(kind: Kind, ws: &Worksheet, p: &Params) -> Res {
     use Kind::*;
     match kind {
+        OneSampleZ | OutlierTest | FactorialAnova | PCA | NPChart | UChart | CapabilitySixpack | GageRR | WeibullAnalysis => extra::run(kind, ws, p),
         Descriptive | Tally | OneSampleT | TwoSampleT | PairedT | OneProp | TwoProp | Correlation | Covariance | Normality | ChiSquare | Variances
         | MannWhitney | KruskalWallis | Wilcoxon => tests::run(kind, ws, p),
         Regression | FittedLine | OneWayAnova | TwoWayAnova => models::run(kind, ws, p),
@@ -347,6 +375,17 @@ pub fn t_inference(est: f64, null: f64, se: f64, df: f64, conf: f64, alt: Alt) -
         }
         Alt::Less => (t, t_cdf(t, df), f64::NEG_INFINITY, est + t_ppf(c, df) * se),
         Alt::Greater => (t, 1.0 - t_cdf(t, df), est - t_ppf(c, df) * se, f64::INFINITY),
+    }
+}
+/// One-sample z inference with a known σ: returns (z, p, ci_lo, ci_hi)
+pub fn z_inference(est: f64, null: f64, se: f64, conf: f64, alt: Alt) -> (f64, f64, f64, f64) {
+    use crate::stats::dist::*;
+    let z = (est - null) / se;
+    let c = conf / 100.0;
+    match alt {
+        Alt::TwoSided => { let zc = norm_ppf(1.0 - (1.0 - c) / 2.0); (z, 2.0 * (1.0 - norm_cdf(z.abs())), est - zc * se, est + zc * se) }
+        Alt::Less => (z, norm_cdf(z), f64::NEG_INFINITY, est + norm_ppf(c) * se),
+        Alt::Greater => (z, 1.0 - norm_cdf(z), est - norm_ppf(c) * se, f64::INFINITY),
     }
 }
 pub fn ci_str(lo: f64, hi: f64) -> String {
@@ -518,5 +557,196 @@ mod crosscheck {
         let t = Worksheet::from_columns("t", vec![("x".into(), Values::Num(vec![Some(10.), Some(30.)])), ("y".into(), Values::Num(vec![Some(20.), Some(40.)])), ("z".into(), Values::Num(vec![Some(15.), Some(12.)]))]);
         let mut p = Params::new(Kind::ChiSquare); p.flag1 = true; p.a = vec![0, 1, 2];
         println!("{}", show(Kind::ChiSquare, &t, &p));
+    }
+}
+
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+    use crate::data::{Column, Values, Worksheet};
+    use crate::output::{entry_to_text, Block, GraphStyle, OutputEntry, COLOR_PRESETS, FONT_FAMILIES};
+
+    fn show(k: Kind, w: &Worksheet, p: &Params) -> String {
+        entry_to_text(&OutputEntry { id: 0, title: k.title().into(), subtitle: String::new(), blocks: run(k, w, p).unwrap_or_else(|e| panic!("{}: {e}", k.title())) })
+    }
+    fn num(v: &[f64]) -> Values { Values::Num(v.iter().map(|x| Some(*x)).collect()) }
+
+    /// Fixed datasets shared with the Python implementation (tests/crosscheck in the python branch) so numbers can be compared.
+    pub fn fixed() -> (Worksheet, Worksheet, Worksheet) {
+        let x: Vec<f64> = (0..30).map(|i| 10.0 + ((i * 7 % 11) as f64 - 5.0) * 0.05 + if i == 17 { 0.9 } else { 0.0 }).collect();
+        let life: Vec<f64> = (1..=12).map(|i| 50.0 * (i as f64).powf(0.8) + (i * 3 % 5) as f64).collect();
+        let a = Worksheet::from_columns("fixed", vec![("x".into(), num(&x)), ("life".into(), num(&life)),
+            ("u".into(), num(&(0..30).map(|i| (i * 5 % 7) as f64 + 0.3 * i as f64).collect::<Vec<_>>())),
+            ("v".into(), num(&(0..30).map(|i| (i * 3 % 4) as f64 - 0.1 * i as f64).collect::<Vec<_>>()))]);
+        let (mut pc, mut oc, mut mc) = (vec![], vec![], vec![]);
+        for rep in 0..2 { for o in 0..3 { for p in 0..5 {
+            pc.push(format!("P{}", p + 1)); oc.push(format!("O{}", o + 1));
+            mc.push(10.0 + 0.2 * p as f64 + 0.03 * o as f64 + 0.02 * ((p * o) % 3) as f64 + 0.01 * (((p * 3 + o * 5 + rep * 7) % 5) as f64 - 2.0));
+        } } }
+        let g = Worksheet::from_columns("gage", vec![("Part".into(), Values::Text(pc)), ("Operator".into(), Values::Text(oc)), ("M".into(), num(&mc))]);
+        // 2^3 design, unreplicated (Lenth) — y = 20 + 3A - 2B + AB + small noise
+        let (mut fa, mut fb, mut fc, mut y) = (vec![], vec![], vec![], vec![]);
+        for m in 0..8 {
+            let (a, b, c) = (if m & 1 > 0 { 1.0 } else { -1.0 }, if m & 2 > 0 { 1.0 } else { -1.0 }, if m & 4 > 0 { 1.0 } else { -1.0 });
+            fa.push(a); fb.push(b); fc.push(c); y.push(20.0 + 3.0 * a - 2.0 * b + a * b + 0.1 * ((m * 3 % 5) as f64 - 2.0));
+        }
+        let d = Worksheet::from_columns("doe", vec![("A".into(), num(&fa)), ("B".into(), num(&fb)), ("C".into(), num(&fc)), ("Y".into(), num(&y))]);
+        (a, g, d)
+    }
+
+    #[test]
+    fn crosscheck_dump() {
+        // prints the reference outputs compared against the Python implementation
+        let (a, g, d) = fixed();
+        let mut p = Params::new(Kind::OneSampleZ); p.a = vec![0]; p.mu0 = 10.0; p.sigma = 0.2; println!("{}", show(Kind::OneSampleZ, &a, &p));
+        let mut p = Params::new(Kind::OutlierTest); p.a = vec![0]; println!("{}", show(Kind::OutlierTest, &a, &p));
+        let mut p = Params::new(Kind::PCA); p.a = vec![0, 2, 3]; println!("{}", show(Kind::PCA, &a, &p));
+        let mut p = Params::new(Kind::WeibullAnalysis); p.a = vec![1]; println!("{}", show(Kind::WeibullAnalysis, &a, &p));
+        let mut p = Params::new(Kind::CapabilitySixpack); p.a = vec![0]; p.lsl = "9.5".into(); p.usl = "10.6".into(); println!("{}", show(Kind::CapabilitySixpack, &a, &p));
+        let mut p = Params::new(Kind::GageRR); p.a = vec![2]; p.c = Some(0); p.d = Some(1); p.tolerance = "1.2".into(); println!("{}", show(Kind::GageRR, &g, &p));
+        let mut p = Params::new(Kind::FactorialAnova); p.a = vec![3]; p.b = vec![0, 1, 2]; println!("{}", show(Kind::FactorialAnova, &d, &p));
+        let mut p = Params::new(Kind::FactorialAnova); p.a = vec![3]; p.b = vec![0, 1, 2]; p.flag1 = false; println!("{}", show(Kind::FactorialAnova, &d, &p));
+    }
+
+    #[test]
+    fn minitab_extra_analyses_and_spc_rules() {
+        let sheets = crate::data::sample_data();
+        let (manuf, defects, gage) = (&sheets[0], &sheets[1], &sheets[3]);
+        let mut p = Params::new(Kind::OneSampleZ); p.a = vec![2]; p.mu0 = 10.0; p.sigma = 0.15;
+        assert!(show(Kind::OneSampleZ, manuf, &p).contains("Z-Value"));
+        let mut p = Params::new(Kind::OutlierTest); p.a = vec![2]; p.alpha = 0.05;
+        assert!(show(Kind::OutlierTest, manuf, &p).contains("Grubbs"));
+        let mut p = Params::new(Kind::PCA); p.a = vec![2, 3, 4];
+        assert!(show(Kind::PCA, manuf, &p).contains("Eigenvalue"));
+        p.flag1 = false; assert!(show(Kind::PCA, manuf, &p).contains("Covariance Matrix"));
+        let mut p = Params::new(Kind::WeibullAnalysis); p.a = vec![3];
+        let t = show(Kind::WeibullAnalysis, manuf, &p);
+        assert!(t.contains("Shape") && t.contains("Scale") && t.contains("MTTF"));
+        let mut p = Params::new(Kind::NPChart); p.a = vec![1]; p.subgroup = 100;
+        assert!(!run(Kind::NPChart, defects, &p).unwrap().is_empty());
+        let mut p = Params::new(Kind::UChart); p.a = vec![1]; p.subgroup = 10;
+        assert!(!run(Kind::UChart, defects, &p).unwrap().is_empty());
+        for sg in [1, 5] {
+            let mut p = Params::new(Kind::CapabilitySixpack); p.a = vec![2]; p.lsl = "9.6".into(); p.usl = "10.4".into(); p.subgroup = sg;
+            let six = run(Kind::CapabilitySixpack, manuf, &p).unwrap();
+            assert_eq!(six.iter().filter(|b| matches!(b, Block::Plot(_))).count(), 6);
+        }
+        let mut p = Params::new(Kind::GageRR); p.a = vec![2]; p.c = Some(0); p.d = Some(1); p.tolerance = "1.0".into();
+        let t = show(Kind::GageRR, gage, &p);
+        assert!(t.contains("Total Gage R&R") && t.contains("Repeatability") && t.contains("Distinct Categories (ndc)") && t.contains("%Tolerance"));
+        p.flag2 = false; assert!(show(Kind::GageRR, gage, &p).contains("With Interaction"));
+        // IMR with all eight tests vs rule 1 only
+        let mut p = Params::new(Kind::IMR); p.a = vec![2];
+        assert!(p.flag2);
+        run(Kind::IMR, manuf, &p).unwrap();
+        p.flag2 = false; run(Kind::IMR, manuf, &p).unwrap();
+        // Pareto carries the secondary % axis
+        let mut p = Params::new(Kind::Pareto); p.a = vec![0]; p.b = vec![1];
+        assert!(run(Kind::Pareto, defects, &p).unwrap().iter().any(|b| matches!(b, Block::Plot(s) if s.pareto_total == Some(100.0))));
+    }
+
+    #[test]
+    fn special_cause_rules() {
+        use super::spc::special_causes;
+        let has = |x: &[f64], t: u8| special_causes(x, 0.0, 1.0, &[t]).iter().any(|f| f.contains(&t));
+        assert!(has(&[0.1, 3.5], 1));
+        assert!(has(&[0.5; 9], 2) && !has(&[0.5; 8], 2));
+        assert!(has(&[-1.0, -0.5, 0.0, 0.2, 0.4, 0.6], 3));
+        assert!(has(&(0..14).map(|i| if i % 2 == 0 { 0.3 } else { -0.3 }).collect::<Vec<_>>(), 4));
+        assert!(has(&[2.5, 0.0, 2.4], 5));
+        assert!(has(&[1.5, 1.2, 0.0, 1.4, 1.1], 6));
+        assert!(has(&[0.2; 15], 7) && !has(&[0.2; 14], 7));
+        assert!(has(&[1.5, -1.5, 1.5, -1.5, 1.5, -1.5, 1.5, -1.5], 8));
+        assert!(special_causes(&[1.0, 2.0], 0.0, 0.0, &[1]).iter().all(|f| f.is_empty()), "zero sigma disables tests");
+    }
+
+    #[test]
+    fn factorial_doe_and_data_transforms() {
+        let f = vec![("Temp".to_string(), 100.0, 150.0), ("Press".to_string(), 20.0, 40.0)];
+        let mut doe = crate::data::make_factorial_2level(&f, 2, 0, false, 42, "DOE").unwrap();
+        assert_eq!(doe.used_rows(), 0 + 8);
+        let n = 8;
+        let vals: Vec<Option<f64>> = (0..n).map(|r| {
+            let (t, pr) = (doe.cols[4].display(r).parse::<f64>().unwrap(), doe.cols[5].display(r).parse::<f64>().unwrap());
+            Some(10.0 + 0.3 * t - 0.2 * pr + (r % 3) as f64 * 0.4)
+        }).collect();
+        doe.set_column("Response", Values::Num(vals));
+        let mut p = Params::new(Kind::FactorialAnova); p.a = vec![6]; p.b = vec![4, 5];
+        let t = show(Kind::FactorialAnova, &doe, &p);
+        assert!(t.contains("Coded Coefficients") && t.contains("Analysis of Variance"), "{t}");
+        // randomized design with center points keeps every run
+        let r = crate::data::make_factorial_2level(&f, 1, 3, true, 7, "R").unwrap();
+        assert_eq!(r.used_rows(), 7);
+        assert!(crate::data::make_factorial_2level(&f[..1], 1, 0, false, 1, "x").is_err());
+
+        let sheets = crate::data::sample_data();
+        let manuf = &sheets[0];
+        let mut m = manuf.clone();
+        assert_eq!(m.unstack_by(2, 0, "Dia").len(), 3);
+        assert!(m.find("Dia_Machine A").is_some());
+        assert_eq!(manuf.transpose_sheet(&[2, 3], "T").used_rows(), 2);
+        let mask: Vec<bool> = (0..manuf.used_rows()).map(|r| r < 10).collect();
+        assert_eq!(manuf.subset_sheet(&mask, "S").used_rows(), 10);
+        let mask = crate::calc::eval_mask("Diameter > 10 and Machine = \"Machine A\"", manuf).unwrap();
+        assert!(mask.iter().any(|b| *b) && mask.iter().filter(|b| **b).count() < 20);
+
+        let mut c = Column { name: "N".into(), values: num(&[1.0, 2.0]) };
+        c.set_str(1, "*");
+        assert!(c.is_numeric() && c.is_blank(1));
+        let ws = crate::data::parse_delimited("a,b\n1,x\n*,y\nNA,z\n4,w", "t", b',').unwrap();
+        assert!(ws.cols[0].is_numeric() && ws.cols[0].is_blank(1) && ws.cols[0].is_blank(2));
+
+        let dir = std::env::temp_dir().join(format!("opentab_xlsx_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.xlsx");
+        crate::data::to_excel(manuf, &path).unwrap();
+        let loaded = crate::data::parse_excel(&path).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].used_rows(), manuf.used_rows());
+        assert_eq!(loaded[0].cols.len(), manuf.cols.len());
+        assert_eq!(loaded[0].cols[2].display(3), manuf.cols[2].display(3));
+        assert!(!loaded[0].cols[0].is_numeric() && loaded[0].cols[1].is_numeric());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn calculator_text_logic_and_new_functions() {
+        let w = Worksheet::from_columns("t", vec![("a".into(), Values::Num(vec![Some(1.), None, Some(3.), Some(4.)])), ("g".into(), Values::Text(vec!["x".into(), "y".into(), "x".into(), "y".into()]))]);
+        let ev = |e: &str| crate::calc::eval_column(e, &w).unwrap();
+        assert_eq!(ev("if(g = \"x\", 1, 0)"), vec![Some(1.), Some(0.), Some(1.), Some(0.)]);
+        assert_eq!(ev("a > 1 and g != \"x\""), vec![Some(0.), Some(0.), Some(0.), Some(1.)]);
+        assert_eq!(ev("a < 2 || a > 3"), vec![Some(1.), Some(0.), Some(0.), Some(1.)]);
+        assert_eq!(ev("cumsum(a)"), vec![Some(1.), None, Some(4.), Some(8.)]);
+        assert_eq!(ev("diff(a)"), vec![None, None, None, Some(1.)]);
+        assert_eq!(ev("lead(a)"), vec![None, Some(3.), Some(4.), None]);
+        assert_eq!(ev("rank(a)"), vec![Some(1.), None, Some(2.), Some(3.)]);
+        assert_eq!(ev("count(a)")[0], Some(3.));
+        assert_eq!(ev("range(a)")[0], Some(3.));
+        assert!(crate::calc::eval_column("g + 1", &w).is_err());
+        assert!(crate::calc::eval_column("g", &w).is_err());
+        assert!(crate::calc::eval_column("g < \"x\"", &w).is_err());
+    }
+
+    #[test]
+    fn graph_style_presets_render_to_svg_and_html() {
+        let sheets = crate::data::sample_data();
+        let mut p = Params::new(Kind::CapabilitySixpack); p.a = vec![2]; p.lsl = "9.6".into(); p.usl = "10.4".into();
+        let mut six = run(Kind::CapabilitySixpack, &sheets[0], &p).unwrap();
+        for (key, _, _) in COLOR_PRESETS {
+            let Some(Block::Plot(spec)) = six.iter_mut().find(|b| matches!(b, Block::Plot(_))) else { panic!() };
+            let mut st = GraphStyle { palette_name: key.to_string(), font_family: FONT_FAMILIES[2].into(), title_italic: true, title_align: "center".into(),
+                subtitle: "Customized Subtitle".into(), line_scale: 1.35, marker_scale: 1.25, bar_alpha: 0.75, grid_style: "dotted".into(), spine_style: "box".into(),
+                legend_pos: "upper right".into(), ..GraphStyle::default() };
+            st.custom_colors.insert(0, "#e11d48".into());
+            if *key == "mono" { st.bg_color = "#ffffff".into(); }
+            spec.style = st;
+            let svg = crate::svgexport::to_svg(spec);
+            assert!(svg.contains("#e11d48") && svg.contains("Customized Subtitle"));
+            resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).unwrap();
+        }
+        let html = crate::svgexport::entries_to_html(&[OutputEntry { id: 1, title: "Sixpack".into(), subtitle: "Manufacturing".into(), blocks: six }]);
+        assert!(html.contains("<svg") && html.contains("Customized Subtitle") && html.matches("clipPath id=").count() >= 5);
+        let ids: std::collections::HashSet<&str> = html.match_indices("clipPath id=\"").map(|(i, _)| &html[i + 14..i + 20]).collect();
+        assert!(ids.len() >= 5, "clip ids must be unique in one document");
     }
 }

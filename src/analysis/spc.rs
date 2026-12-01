@@ -7,42 +7,60 @@ fn s(x: impl ToString) -> String { x.to_string() }
 
 const D2: [f64; 24] = [1.128, 1.693, 2.059, 2.326, 2.534, 2.704, 2.847, 2.970, 3.078, 3.173, 3.258, 3.336, 3.407, 3.472, 3.532, 3.588, 3.640, 3.689, 3.735, 3.778, 3.819, 3.858, 3.895, 3.931];
 const D3: [f64; 24] = [0.853, 0.888, 0.880, 0.864, 0.848, 0.833, 0.820, 0.808, 0.797, 0.787, 0.778, 0.770, 0.763, 0.756, 0.750, 0.744, 0.739, 0.734, 0.729, 0.724, 0.720, 0.716, 0.712, 0.708];
-fn d2(n: usize) -> f64 { D2[(n.clamp(2, 25)) - 2] }
-fn d3(n: usize) -> f64 { D3[(n.clamp(2, 25)) - 2] }
-fn c4(n: usize) -> f64 {
+pub(crate) const TEST_NOTE: &str = "Minitab Special-Cause Tests — 1: >3σ; 2: 9 same side; 3: 6 trending; 4: 14 alternating; 5: 2/3 >2σ; 6: 4/5 >1σ; 7: 15 within 1σ; 8: 8 >1σ either side.";
+pub(crate) const ALL_TESTS: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+
+pub(crate) fn d2(n: usize) -> f64 { D2[(n.clamp(2, 25)) - 2] }
+pub(crate) fn d3(n: usize) -> f64 { D3[(n.clamp(2, 25)) - 2] }
+pub(crate) fn c4(n: usize) -> f64 {
     let n = n as f64;
     (2.0 / (n - 1.0)).sqrt() * (ln_gamma(n / 2.0) - ln_gamma((n - 1.0) / 2.0)).exp()
 }
 
-/// Western-Electric style tests. Returns per-point flags (test numbers) and a summary list.
-fn special_causes(x: &[f64], cl: f64, sigma: f64, tests: &[u8]) -> Vec<Vec<u8>> {
+/// All 8 Minitab / Nelson special-cause tests. Returns per-point lists of failed test numbers.
+pub(crate) fn special_causes(x: &[f64], cl: f64, sigma: f64, tests: &[u8]) -> Vec<Vec<u8>> {
     let n = x.len();
     let mut flags = vec![vec![]; n];
+    if !(sigma > 0.0) { return flags; }
+    let fin = |w: &[f64]| w.iter().all(|v| v.is_finite());
     for &t in tests {
         match t {
-            1 => for i in 0..n { if (x[i] - cl).abs() > 3.0 * sigma { flags[i].push(1); } },
-            2 => { // 9 in a row on same side
-                let mut run = 0; let mut side = 0.0;
+            1 => for i in 0..n { if x[i].is_finite() && (x[i] - cl).abs() > 3.0 * sigma { flags[i].push(1); } },
+            2 => { // 9 in a row on the same side of the center line
+                let (mut run, mut side) = (0, 0.0);
                 for i in 0..n {
+                    if !x[i].is_finite() || x[i] == cl { run = 0; side = 0.0; continue; }
                     let sg = (x[i] - cl).signum();
-                    if x[i] != cl && sg == side { run += 1 } else { run = if x[i] != cl { 1 } else { 0 }; side = sg; }
+                    if sg == side { run += 1 } else { run = 1; side = sg; }
                     if run >= 9 { flags[i].push(2); }
                 }
             }
-            3 => { // 6 in a row trending
-                for i in 5..n {
-                    let w = &x[i - 5..=i];
-                    if w.windows(2).all(|p| p[1] > p[0]) || w.windows(2).all(|p| p[1] < p[0]) { flags[i].push(3); }
+            3 => for i in 5..n { // 6 in a row steadily increasing or decreasing
+                let w = &x[i - 5..=i];
+                if fin(w) && (w.windows(2).all(|p| p[1] > p[0]) || w.windows(2).all(|p| p[1] < p[0])) { flags[i].push(3); }
+            },
+            4 => for i in 13..n { // 14 in a row alternating up and down
+                let w = &x[i - 13..=i];
+                if !fin(w) { continue; }
+                let d: Vec<f64> = w.windows(2).map(|p| p[1] - p[0]).collect();
+                if d.iter().all(|v| *v != 0.0) && d.windows(2).all(|p| p[0] * p[1] < 0.0) { flags[i].push(4); }
+            },
+            5 | 6 => { // 2 of 3 beyond 2σ / 4 of 5 beyond 1σ, same side
+                let (len, need, k) = if t == 5 { (3, 2, 2.0) } else { (5, 4, 1.0) };
+                for i in len - 1..n {
+                    let w = &x[i + 1 - len..=i];
+                    if !fin(w) { continue; }
+                    let up = w.iter().filter(|v| **v - cl > k * sigma).count();
+                    let dn = w.iter().filter(|v| cl - **v > k * sigma).count();
+                    if (up >= need && x[i] - cl > k * sigma) || (dn >= need && cl - x[i] > k * sigma) { flags[i].push(t); }
                 }
             }
-            5 => { // 2 of 3 beyond 2 sigma same side
-                for i in 2..n {
-                    let w = &x[i - 2..=i];
-                    let up = w.iter().filter(|v| **v - cl > 2.0 * sigma).count();
-                    let dn = w.iter().filter(|v| cl - **v > 2.0 * sigma).count();
-                    if (up >= 2 && x[i] - cl > 2.0 * sigma) || (dn >= 2 && cl - x[i] > 2.0 * sigma) { flags[i].push(5); }
-                }
-            }
+            7 => for i in 14..n { // 15 in a row within 1σ
+                if x[i - 14..=i].iter().all(|v| v.is_finite() && (v - cl).abs() < sigma) { flags[i].push(7); }
+            },
+            8 => for i in 7..n { // 8 in a row beyond 1σ (either side)
+                if x[i - 7..=i].iter().all(|v| v.is_finite() && (v - cl).abs() > sigma) { flags[i].push(8); }
+            },
             _ => {}
         }
     }
@@ -50,11 +68,11 @@ fn special_causes(x: &[f64], cl: f64, sigma: f64, tests: &[u8]) -> Vec<Vec<u8>> 
 }
 
 /// Build a control chart plot. `limits`: per-point (lcl, ucl) or constant.
-fn control_plot(title: &str, ylabel: &str, xs: &[f64], cl: f64, lcl: &[f64], ucl: &[f64], flags: &[Vec<u8>], xlabel: &str) -> PlotSpec {
+pub(crate) fn control_plot(title: &str, ylabel: &str, xs: &[f64], cl: f64, lcl: &[f64], ucl: &[f64], flags: &[Vec<u8>], xlabel: &str) -> PlotSpec {
     let idx: Vec<f64> = (1..=xs.len()).map(|i| i as f64).collect();
     let mut sp = PlotSpec::new(title, xlabel, ylabel);
-    sp.items.push(Item::Line { name: "".into(), pts: idx.iter().zip(xs).map(|(a, b)| [*a, *b]).collect(), tone: Tone::Series(0), dashed: false, width: 1.8 });
-    let ok: Vec<[f64; 2]> = idx.iter().zip(xs).zip(flags).filter(|(_, f)| f.is_empty()).map(|((a, b), _)| [*a, *b]).collect();
+    sp.items.push(Item::Line { name: "".into(), pts: idx.iter().zip(xs).filter(|(_, b)| b.is_finite()).map(|(a, b)| [*a, *b]).collect(), tone: Tone::Series(0), dashed: false, width: 1.8 });
+    let ok: Vec<[f64; 2]> = idx.iter().zip(xs).zip(flags).filter(|((_, b), f)| f.is_empty() && b.is_finite()).map(|((a, b), _)| [*a, *b]).collect();
     let bad: Vec<[f64; 2]> = idx.iter().zip(xs).zip(flags).filter(|(_, f)| !f.is_empty()).map(|((a, b), _)| [*a, *b]).collect();
     sp.items.push(Item::Points { name: "In control".into(), pts: ok, tone: Tone::Series(0), radius: 3.5 });
     if !bad.is_empty() { sp.items.push(Item::Points { name: "Out of control".into(), pts: bad, tone: Tone::Danger, radius: 5.5 }); }
@@ -73,7 +91,7 @@ fn control_plot(title: &str, ylabel: &str, xs: &[f64], cl: f64, lcl: &[f64], ucl
     sp
 }
 
-fn flag_table(flags: &[Vec<u8>], what: &str) -> Option<Block> {
+pub(crate) fn flag_table(flags: &[Vec<u8>], what: &str) -> Option<Block> {
     let rows: Vec<Vec<String>> = flags.iter().enumerate().filter(|(_, f)| !f.is_empty())
         .map(|(i, f)| vec![s(i + 1), f.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", ")]).collect();
     if rows.is_empty() { return None; }
@@ -142,7 +160,7 @@ pub fn run(kind: Kind, ws: &Worksheet, p: &Params) -> Res {
             let (xbar, mrbar) = (mean(&x), mean(&mr));
             let sigma = mrbar / 1.128;
             let (ucl, lcl) = (xbar + 3.0 * sigma, xbar - 3.0 * sigma);
-            let flags = special_causes(&x, xbar, sigma, &[1, 2, 3, 5]);
+            let flags = special_causes(&x, xbar, sigma, if p.flag2 { &ALL_TESTS } else { &[1] });
             let mr_ucl = mrbar * (1.0 + 3.0 * d3(2) / d2(2));
             let mflags: Vec<Vec<u8>> = mr.iter().map(|v| if *v > mr_ucl { vec![1] } else { vec![] }).collect();
             out.push(Block::Heading(format!("I-MR Chart of {nm}")));
@@ -150,7 +168,7 @@ pub fn run(kind: Kind, ws: &Worksheet, p: &Params) -> Res {
             out.push(Block::Plot(control_plot(&format!("I Chart of {nm}"), "Individual value", &x, xbar, &[lcl], &[ucl], &flags, "Observation")));
             out.push(Block::Plot(control_plot(&format!("MR Chart of {nm}"), "Moving range", &mr, mrbar, &[0.0], &[mr_ucl], &mflags, "Observation")));
             if let Some(t) = flag_table(&flags, "Observation") {
-                out.push(Block::Note("Test 1: point beyond 3σ.  Test 2: 9 points in a row on one side of the center line.  Test 3: 6 points in a row steadily increasing or decreasing.  Test 5: 2 of 3 points beyond 2σ on the same side.".into()));
+                out.push(Block::Note(TEST_NOTE.into()));
                 out.push(t);
             } else { out.push(Block::Note("✓ No special-cause signals found on the I chart.".into())); }
         }
@@ -177,7 +195,7 @@ pub fn run(kind: Kind, ws: &Worksheet, p: &Params) -> Res {
                 (xbb - k * sbar, xbb + k * sbar, sigma, sds.clone(), sbar, (sbar * (1.0 - w)).max(0.0), sbar * (1.0 + w), "S")
             };
             let sig_mean = sigma_hat / (nn as f64).sqrt();
-            let flags = special_causes(&means, xbb, sig_mean, &[1, 2, 3, 5]);
+            let flags = special_causes(&means, xbb, sig_mean, if p.flag2 { &ALL_TESTS } else { &[1] });
             let dflags: Vec<Vec<u8>> = disp.iter().map(|v| if *v > du || *v < dl { vec![1] } else { vec![] }).collect();
             out.push(Block::Heading(format!("Xbar-{dname} Chart of {nm}")));
             out.push(Block::Stats(vec![("Subgroup size".into(), s(nn)), ("Subgroups".into(), s(groups.len())), ("Grand mean".into(), f4(xbb)), ("Xbar UCL".into(), f4(ucl_x)), ("Xbar LCL".into(), f4(lcl_x)), (format!("{dname}bar"), f4(dcl)), ("Estimated σ".into(), f4(sigma_hat))]));
@@ -296,6 +314,7 @@ pub fn run(kind: Kind, ws: &Worksheet, p: &Params) -> Res {
             sp.items.push(Item::Line { name: "Cumulative (count)".into(), pts: cum_pts.clone(), tone: Tone::Danger, dashed: false, width: 2.5 });
             sp.items.push(Item::Points { name: "Cumulative (count)".into(), pts: cum_pts, tone: Tone::Danger, radius: 4.0 });
             sp.legend = false; sp.height = 380.0;
+            sp.pareto_total = Some(tot);
             out.push(Block::Heading("Pareto Analysis".into()));
             out.push(table(&["Category", "Count", "Percent", "Cumulative %"], rows));
             out.push(Block::Plot(sp));

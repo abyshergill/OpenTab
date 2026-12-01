@@ -63,11 +63,12 @@ pub fn run(kind: Kind, ws: &Worksheet, p: &Params) -> Res {
             let errs: Vec<(f64, f64)> = (0..n).filter(|&i| !fc[i].is_nan()).map(|i| (x[i], fc[i])).collect();
             if !errs.is_empty() {
                 let k = errs.len() as f64;
-                let mape = errs.iter().filter(|(a, _)| *a != 0.0).map(|(a, f)| ((a - f) / a).abs()).sum::<f64>() / k * 100.0;
+                let nz: Vec<f64> = errs.iter().filter(|(a, _)| *a != 0.0).map(|(a, f)| ((a - f) / a).abs()).collect();
+                let mape = if nz.is_empty() { f64::NAN } else { nz.iter().sum::<f64>() / nz.len() as f64 * 100.0 };
                 let mad = errs.iter().map(|(a, f)| (a - f).abs()).sum::<f64>() / k;
                 let msd = errs.iter().map(|(a, f)| (a - f).powi(2)).sum::<f64>() / k;
                 out.push(Block::Heading(title.clone()));
-                out.push(table(&["Accuracy measure", "Value"], vec![vec!["MAPE".into(), format!("{:.3}", mape)], vec!["MAD".into(), f4(mad)], vec!["MSD".into(), f4(msd)]]));
+                out.push(table(&["Accuracy measure", "Value"], vec![vec!["MAPE".into(), if mape.is_nan() { "*".into() } else { format!("{:.3}", mape) }], vec!["MAD".into(), f4(mad)], vec!["MSD".into(), f4(msd)]]));
                 if kind == ExpSmooth { out.push(Block::Stats(vec![("Next-period forecast".into(), f4(smooth[n - 1]))])); }
             }
             let mut sp = PlotSpec::new(&title, "Index", &nm);

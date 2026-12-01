@@ -3,6 +3,7 @@ mod app;
 mod calc;
 mod data;
 mod dialogs;
+mod graph_editor;
 mod grid;
 mod output;
 mod plotview;

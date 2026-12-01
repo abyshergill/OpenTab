@@ -279,8 +279,55 @@ fn options(ui: &mut Ui, kind: Kind, p: &mut Params, pal: &Palette) {
     let _ = pal;
     match kind {
         Descriptive => { ui.checkbox(&mut p.flag1, "Show histogram with fitted normal curve"); }
-        Tally | Covariance | KruskalWallis | RunChart | IMR | CChart | Pareto | TimeSeriesPlot | LinePlot | Boxplot | IndividualValue | MatrixPlot | PieChart => {
+        Tally | Covariance | KruskalWallis | RunChart | CChart | Pareto => {
             ui.label(RichText::new("No additional options.").color(pal.muted));
+        }
+        TimeSeriesPlot | LinePlot | Boxplot | IndividualValue | MatrixPlot | PieChart => {
+            ui.label(RichText::new("Tip: after creating a graph, double-click it in the Session to customize colors & fonts.").color(pal.muted));
+        }
+        IMR => { ui.checkbox(&mut p.flag2, "Perform all 8 Minitab / Nelson special-cause tests (uncheck for Rule 1 ±3σ only)"); }
+        OneSampleZ => {
+            ui.horizontal(|ui| { ui.label("Known standard deviation (σ)"); ui.add(egui::DragValue::new(&mut p.sigma).range(1e-9..=1e12).speed(0.05).max_decimals(6)); });
+            num(ui, "Hypothesized mean (μ₀)", &mut p.mu0); alt(ui, p); conf(ui, p, "Confidence level");
+        }
+        OutlierTest => {
+            ui.horizontal(|ui| { ui.label("Significance level α"); ui.add(egui::DragValue::new(&mut p.alpha).range(0.001..=0.25).speed(0.005).max_decimals(3)); });
+            ui.horizontal(|ui| {
+                ui.label("Alternative hypothesis");
+                let lab = |a: Alt| match a { Alt::TwoSided => "Smallest or largest data value is an outlier (two-sided)", Alt::Less => "Smallest data value is an outlier", Alt::Greater => "Largest data value is an outlier" };
+                egui::ComboBox::from_id_salt("galt").selected_text(lab(p.alt)).show_ui(ui, |ui| {
+                    for a in [Alt::TwoSided, Alt::Less, Alt::Greater] { ui.selectable_value(&mut p.alt, a, lab(a)); }
+                });
+            });
+        }
+        FactorialAnova => { ui.checkbox(&mut p.flag1, "Include all 2-way factor interactions"); conf(ui, p, "Confidence level (Pareto α = 1 − conf)"); }
+        PCA => {
+            ui.horizontal(|ui| {
+                ui.label("Matrix type:");
+                ui.radio_value(&mut p.flag1, true, "Correlation (standardized)");
+                ui.radio_value(&mut p.flag1, false, "Covariance (raw units)");
+            });
+        }
+        WeibullAnalysis => {
+            ui.label(RichText::new("Fits a 2-parameter Weibull (MLE shape β, scale η, MTTF, B10/B50/B90 percentiles, probability & survival plots).").color(pal.muted));
+        }
+        NPChart => {
+            ui.horizontal(|ui| { ui.label("Constant subgroup size (used when no subgroup size column is selected)"); ui.add(egui::DragValue::new(&mut p.subgroup).range(1..=100000)); });
+        }
+        UChart => {
+            ui.horizontal(|ui| { ui.label("Constant inspection units per subgroup (if no unit size column)"); ui.add(egui::DragValue::new(&mut p.subgroup).range(1..=100000)); });
+        }
+        CapabilitySixpack => {
+            ui.columns(3, |c| {
+                c[0].label("Lower spec (LSL)"); c[0].text_edit_singleline(&mut p.lsl);
+                c[1].label("Target"); c[1].text_edit_singleline(&mut p.target);
+                c[2].label("Upper spec (USL)"); c[2].text_edit_singleline(&mut p.usl);
+            });
+            ui.horizontal(|ui| { ui.label("Subgroup size (1 = Individuals moving range)"); ui.add(egui::DragValue::new(&mut p.subgroup).range(1..=25)); });
+        }
+        GageRR => {
+            ui.horizontal(|ui| { ui.label("Process tolerance (USL − LSL, optional)"); ui.add(egui::TextEdit::singleline(&mut p.tolerance).desired_width(120.0).hint_text("e.g. 0.8")); });
+            ui.checkbox(&mut p.flag2, "Pool Part*Operator interaction into Repeatability when p > 0.25 (Minitab standard)");
         }
         OneSampleT => { num(ui, "Hypothesized mean", &mut p.mu0); alt(ui, p); conf(ui, p, "Confidence level"); }
         TwoSampleT | MannWhitney => {
@@ -321,7 +368,7 @@ fn options(ui: &mut Ui, kind: Kind, p: &mut Params, pal: &Palette) {
         }
         ChiSquare => { ui.checkbox(&mut p.flag1, "Data are already a table of counts (one column per category)"); }
         Regression => {
-            ui.checkbox(&mut p.flag1, "Fit intercept"); ui.checkbox(&mut p.flag2, "Show residual plots"); conf(ui, p, "Confidence level");
+            ui.checkbox(&mut p.flag1, "Fit intercept"); ui.checkbox(&mut p.flag2, "Show 4-in-1 residual diagnostic plots"); conf(ui, p, "Confidence level");
         }
         FittedLine => {
             ui.horizontal(|ui| {
@@ -338,6 +385,7 @@ fn options(ui: &mut Ui, kind: Kind, p: &mut Params, pal: &Palette) {
         XbarR | XbarS => {
             ui.horizontal(|ui| { ui.label("Subgroup size (single-column input)"); ui.add(egui::DragValue::new(&mut p.subgroup).range(2..=25)); });
             ui.label(RichText::new("If you select several columns, each row is treated as one subgroup.").color(pal.muted).small());
+            ui.checkbox(&mut p.flag2, "Perform all 8 Minitab / Nelson special-cause tests on the Xbar chart");
         }
         PChart => {
             ui.horizontal(|ui| { ui.label("Constant subgroup size (if no size column)"); ui.add(egui::DragValue::new(&mut p.subgroup).range(1..=100000)); });

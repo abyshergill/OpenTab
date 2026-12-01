@@ -1,6 +1,7 @@
-//! Data-manipulation tools: Calculator, Random Data, Patterned Data, Probability Distributions, Sort, Stack, Standardize.
+//! Minitab Data, Calc & DOE tools: Calculator, Random Data, Patterned Data, Probability Distributions, Sort, Stack,
+//! Unstack, Transpose, Subset Worksheet, Code/Recode, Standardize, and Create 2^k Factorial Design.
 use crate::calc;
-use crate::data::{fmt_num, Project, Values, Worksheet};
+use crate::data::{fmt_num, parse_number, Project, Values, Worksheet};
 use crate::grid::History;
 use crate::output::*;
 use crate::rng::Rng;
@@ -8,25 +9,33 @@ use crate::stats::{basic, dist::DistKind};
 use crate::theme::Palette;
 use egui::{Align, Layout, RichText, Ui};
 
-pub enum ToolEvent { None, Close, Output(OutputEntry), Notice(String) }
+pub enum ToolEvent { None, Close, Output(OutputEntry), Notice(String), /// a new worksheet was appended (show it)
+    NewSheet(String) }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ToolKind { Calculator, Random, Pattern, ProbDist, Sort, Stack, Standardize }
+pub enum ToolKind { Calculator, Random, Pattern, ProbDist, Sort, Stack, Unstack, Transpose, Subset, Recode, Standardize, CreateDOE }
 impl ToolKind {
     pub fn title(&self) -> &'static str {
         match self {
             Self::Calculator => "Calculator", Self::Random => "Random Data", Self::Pattern => "Patterned Data",
             Self::ProbDist => "Probability Distributions", Self::Sort => "Sort Worksheet", Self::Stack => "Stack Columns", Self::Standardize => "Standardize Columns",
+            Self::Unstack => "Unstack Columns", Self::Transpose => "Transpose Columns", Self::Subset => "Subset Worksheet", Self::Recode => "Code / Recode Values",
+            Self::CreateDOE => "Create 2-Level Factorial Design",
         }
     }
     pub fn description(&self) -> &'static str {
         match self {
             Self::Calculator => "Compute a new column from an expression such as ln(Weight) / Hours^2.",
-            Self::Random => "Fill a column with simulated random numbers.",
+            Self::Random => "Fill a column with simulated random observations from statistical distributions.",
             Self::Pattern => "Generate sequences like 1,1,2,2,3,3 for factor levels or time indices.",
-            Self::ProbDist => "Density, cumulative probability or inverse probability for common distributions.",
-            Self::Sort => "Reorder rows by the values of a column.",
-            Self::Stack => "Stack several columns into one, with a column of subscripts.",
+            Self::ProbDist => "Density, cumulative probability or inverse quantile for common distributions.",
+            Self::Sort => "Reorder rows across the worksheet by the values of a column.",
+            Self::Stack => "Stack several columns into one long column with a subscripts column.",
+            Self::Unstack => "Split a column into separate columns for each group in a subscripts column.",
+            Self::Transpose => "Flip rows and columns into a new worksheet.",
+            Self::Subset => "Create a new worksheet keeping rows that satisfy a condition (e.g. Diameter > 10.0).",
+            Self::Recode => "Map old text or numeric values to new values in a target column.",
+            Self::CreateDOE => "Generate a Minitab 2^k full factorial DOE worksheet with replicates and center points.",
             Self::Standardize => "Convert columns to z-scores (subtract mean, divide by standard deviation).",
         }
     }
@@ -40,7 +49,14 @@ pub enum Tool {
     Sort { key: usize, desc: bool },
     Stack { cols: Vec<usize>, name: String, sub: String, err: Option<String> },
     Std { cols: Vec<usize>, err: Option<String> },
+    Unstack { val: usize, sub: usize, prefix: String, err: Option<String> },
+    Transpose { cols: Vec<usize>, name: String, err: Option<String> },
+    Subset { expr: String, name: String, err: Option<String> },
+    Recode { col: usize, map: String, target: String, err: Option<String> },
+    Doe { factors: Vec<(String, f64, f64)>, reps: usize, center: usize, randomize: bool, err: Option<String> },
 }
+
+const DOE_DEFAULTS: [&str; 7] = ["Temperature", "Pressure", "Speed", "Catalyst", "Time", "FeedRate", "Concentration"];
 
 impl Tool {
     pub fn new(kind: ToolKind, ws: &Worksheet) -> Tool {
@@ -52,29 +68,24 @@ impl Tool {
             ToolKind::Sort => Tool::Sort { key: 0, desc: false },
             ToolKind::Stack => Tool::Stack { cols: vec![], name: "Stacked".into(), sub: "Subscripts".into(), err: None },
             ToolKind::Standardize => Tool::Std { cols: vec![], err: None },
+            ToolKind::Unstack => Tool::Unstack { val: 2.min(ws.cols.len().saturating_sub(1)), sub: 0, prefix: String::new(), err: None },
+            ToolKind::Transpose => Tool::Transpose { cols: vec![], name: format!("{} (Transposed)", ws.name), err: None },
+            ToolKind::Subset => Tool::Subset { expr: String::new(), name: format!("{} (Subset)", ws.name), err: None },
+            ToolKind::Recode => Tool::Recode { col: 0, map: String::new(), target: "Recoded".into(), err: None },
+            ToolKind::CreateDOE => Tool::Doe { factors: DOE_DEFAULTS[..3].iter().map(|n| (n.to_string(), -1.0, 1.0)).collect(), reps: 1, center: 0, randomize: true, err: None },
         }
     }
     pub fn kind(&self) -> ToolKind {
         match self {
             Tool::Calc { .. } => ToolKind::Calculator, Tool::Random { .. } => ToolKind::Random, Tool::Pattern { .. } => ToolKind::Pattern,
             Tool::Prob { .. } => ToolKind::ProbDist, Tool::Sort { .. } => ToolKind::Sort, Tool::Stack { .. } => ToolKind::Stack, Tool::Std { .. } => ToolKind::Standardize,
+            Tool::Unstack { .. } => ToolKind::Unstack, Tool::Transpose { .. } => ToolKind::Transpose, Tool::Subset { .. } => ToolKind::Subset,
+            Tool::Recode { .. } => ToolKind::Recode, Tool::Doe { .. } => ToolKind::CreateDOE,
         }
     }
 }
 
-fn set_column(ws: &mut Worksheet, name: &str, vals: Vec<Option<f64>>) {
-    let name = name.trim();
-    let idx = ws.find(name);
-    match idx {
-        Some(i) => {
-            if vals.len() + 3 > ws.rows { let n = vals.len() + 20; ws.ensure_rows(n); }
-            let rows = ws.rows;
-            let mut v = vals; v.resize(rows, None);
-            ws.cols[i].values = Values::Num(v);
-        }
-        None => { ws.add_named(name, Values::Num(vals)); }
-    }
-}
+fn set_column(ws: &mut Worksheet, name: &str, vals: Vec<Option<f64>>) { ws.set_column(name, Values::Num(vals)); }
 
 fn col_multi(ui: &mut Ui, sel: &mut Vec<usize>, ws: &Worksheet, numeric: bool, pal: &Palette) {
     egui::Frame::new().fill(pal.bg).corner_radius(10).inner_margin(6).stroke(egui::Stroke::new(1.0, pal.border)).show(ui, |ui| {
@@ -118,19 +129,20 @@ pub fn show(tool: &mut Tool, ctx: &egui::Context, project: &mut Project, sheet: 
             Tool::Calc { target, expr, err } => {
                 ui.horizontal(|ui| { ui.label("Store result in column"); ui.add(egui::TextEdit::singleline(target).desired_width(180.0)); });
                 ui.label("Expression");
-                ui.add(egui::TextEdit::multiline(expr).desired_rows(3).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace).hint_text("e.g.  (Weight - mean(Weight)) / sd(Weight)"));
+                ui.add(egui::TextEdit::multiline(expr).desired_rows(3).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace).hint_text("e.g.  (Weight - mean(Weight)) / sd(Weight)   or   if(Machine = \"Machine A\", 1, 0)"));
                 ui.label(RichText::new("Columns").small().color(pal.muted));
-                ui.horizontal_wrapped(|ui| {
+                egui::ScrollArea::vertical().id_salt("calc_cols").max_height(96.0).show(ui, |ui| ui.horizontal_wrapped(|ui| {
                     for c in &project.sheets[sheet].cols {
                         if ui.add(egui::Button::new(&c.name).small().corner_radius(12)).clicked() {
                             if c.name.chars().all(|ch| ch.is_alphanumeric() || ch == '_') { expr.push_str(&c.name); } else { expr.push_str(&format!("'{}'", c.name)); }
                         }
                     }
-                });
+                }));
                 ui.label(RichText::new("Functions").small().color(pal.muted));
                 ui.horizontal_wrapped(|ui| {
-                    for f in ["sqrt(", "ln(", "log(", "exp(", "abs(", "round(", "mean(", "sd(", "sum(", "min(", "max(", "median(", "if(", "cumsum(", "lag(", "rank(", "zscore(", "row()"] {
-                        if ui.add(egui::Button::new(f).small().corner_radius(12)).clicked() { expr.push_str(f); }
+                    for f in calc::FUNCTIONS {
+                        let ins = if f.ends_with(')') { f.to_string() } else { format!("{f}(") };
+                        if ui.add(egui::Button::new(&ins).small().corner_radius(12)).clicked() { expr.push_str(&ins); }
                     }
                 });
                 err_box(ui, err, pal);
@@ -146,18 +158,18 @@ pub fn show(tool: &mut Tool, ctx: &egui::Context, project: &mut Project, sheet: 
                 if cancel { ev = ToolEvent::Close; }
             }
             Tool::Random { target, dist, n, p1, p2, seed } => {
-                let names = ["Normal", "Uniform", "Integer", "Exponential", "Binomial", "Poisson", "Bernoulli"];
+                let names = ["Normal", "Uniform", "Integer", "Exponential", "Weibull", "Lognormal", "Binomial", "Poisson", "Bernoulli"];
                 ui.horizontal(|ui| {
                     ui.label("Distribution");
                     egui::ComboBox::from_id_salt("rd").selected_text(names[*dist]).show_ui(ui, |ui| {
                         for (i, nme) in names.iter().enumerate() {
                             if ui.selectable_value(dist, i, *nme).clicked() {
-                                (*p1, *p2) = match i { 0 => (0.0, 1.0), 1 => (0.0, 1.0), 2 => (1.0, 6.0), 3 => (1.0, 0.0), 4 => (10.0, 0.5), 5 => (4.0, 0.0), _ => (0.5, 0.0) };
+                                (*p1, *p2) = match i { 0 => (0.0, 1.0), 1 => (0.0, 1.0), 2 => (1.0, 6.0), 3 => (1.0, 0.0), 4 => (2.0, 100.0), 5 => (0.0, 0.5), 6 => (10.0, 0.5), 7 => (4.0, 0.0), _ => (0.5, 0.0) };
                             }
                         }
                     });
                 });
-                let (l1, l2) = match *dist { 0 => ("Mean", "Std dev"), 1 => ("Lower", "Upper"), 2 => ("Minimum", "Maximum"), 3 => ("Mean", ""), 4 => ("Trials", "Event probability"), 5 => ("Mean", ""), _ => ("Event probability", "") };
+                let (l1, l2) = match *dist { 0 => ("Mean", "Std dev"), 1 => ("Lower", "Upper"), 2 => ("Minimum", "Maximum"), 3 => ("Mean", ""), 4 => ("Shape (β)", "Scale (η)"), 5 => ("Log-mean (μ)", "Log-sd (σ)"), 6 => ("Trials", "Event probability"), 7 => ("Mean", ""), _ => ("Event probability", "") };
                 ui.horizontal(|ui| {
                     ui.label(l1); ui.add(egui::DragValue::new(p1).speed(0.05));
                     if !l2.is_empty() { ui.label(l2); ui.add(egui::DragValue::new(p2).speed(0.05)); }
@@ -168,12 +180,15 @@ pub fn show(tool: &mut Tool, ctx: &egui::Context, project: &mut Project, sheet: 
                 });
                 ui.horizontal(|ui| { ui.label("Store in column"); ui.add(egui::TextEdit::singleline(target).desired_width(180.0)); });
                 let (run, cancel) = footer(ui, "Generate  ▸", pal);
-                if run {
+                if run && *dist == 4 && (*p1 <= 0.0 || *p2 <= 0.0) {
+                    ev = ToolEvent::Notice("Invalid parameters: Weibull shape and scale must be positive.".into());
+                } else if run {
                     let mut r = match seed.trim().parse::<u64>() { Ok(s) => Rng::new(s), Err(_) => Rng::from_time() };
                     let vals: Vec<Option<f64>> = (0..*n).map(|_| Some(match *dist {
                         0 => *p1 + *p2 * r.normal(), 1 => *p1 + (*p2 - *p1) * r.uniform(), 2 => (*p1 + ((*p2 - *p1 + 1.0) * r.uniform()).floor()).min(*p2),
-                        3 => r.exponential(*p1), 4 => r.binomial(*p1 as u64, *p2), 5 => r.poisson(*p1), _ => if r.uniform() < *p1 { 1.0 } else { 0.0 },
-                    })).map(|v| v.map(|x| if *dist <= 1 || *dist == 3 { (x * 1e6).round() / 1e6 } else { x })).collect();
+                        3 => r.exponential(*p1), 4 => *p2 * (-r.uniform().ln()).powf(1.0 / *p1), 5 => (*p1 + *p2 * r.normal()).exp(),
+                        6 => r.binomial(*p1 as u64, *p2), 7 => r.poisson(*p1), _ => if r.uniform() < *p1 { 1.0 } else { 0.0 },
+                    })).map(|v| v.map(|x| if *dist <= 5 && *dist != 2 { (x * 1e6).round() / 1e6 } else { x })).collect();
                     hist.push(project);
                     set_column(&mut project.sheets[sheet], target, vals);
                     ev = ToolEvent::Notice(format!("Generated {} values in “{}”", n, target.trim()));
@@ -188,7 +203,7 @@ pub fn show(tool: &mut Tool, ctx: &egui::Context, project: &mut Project, sheet: 
                 });
                 ui.horizontal(|ui| {
                     ui.label("Repeat each value"); ui.add(egui::DragValue::new(each).range(1..=1000));
-                    ui.label("times; repeat the whole sequence"); ui.add(egui::DragValue::new(cycles).range(1..=1000)); ui.label("times");
+                    ui.label("times; repeat whole sequence"); ui.add(egui::DragValue::new(cycles).range(1..=1000)); ui.label("times");
                 });
                 ui.horizontal(|ui| { ui.label("Store in column"); ui.add(egui::TextEdit::singleline(target).desired_width(180.0)); });
                 let (run, cancel) = footer(ui, "Generate  ▸", pal);
@@ -292,6 +307,149 @@ pub fn show(tool: &mut Tool, ctx: &egui::Context, project: &mut Project, sheet: 
                         set_text_or_num(ws, sub, Values::Text(subs));
                         *err = None;
                         ev = ToolEvent::Notice("Columns stacked".into());
+                    }
+                }
+                if cancel { ev = ToolEvent::Close; }
+            }
+            Tool::Unstack { val, sub, prefix, err } => {
+                let ws = &project.sheets[sheet];
+                let names: Vec<String> = ws.cols.iter().map(|c| c.name.clone()).collect();
+                *val = (*val).min(names.len().saturating_sub(1)); *sub = (*sub).min(names.len().saturating_sub(1));
+                ui.horizontal(|ui| {
+                    ui.label("Unstack data in:");
+                    egui::ComboBox::from_id_salt("uv").selected_text(names.get(*val).cloned().unwrap_or_default()).show_ui(ui, |ui| { for (i, n) in names.iter().enumerate() { ui.selectable_value(val, i, n); } });
+                    ui.label("Using subscripts in:");
+                    egui::ComboBox::from_id_salt("us").selected_text(names.get(*sub).cloned().unwrap_or_default()).show_ui(ui, |ui| { for (i, n) in names.iter().enumerate() { ui.selectable_value(sub, i, n); } });
+                });
+                ui.horizontal(|ui| { ui.label("Column prefix (optional):"); ui.add(egui::TextEdit::singleline(prefix).desired_width(180.0).hint_text("Optional column name prefix")); });
+                err_box(ui, err, pal);
+                let (run, cancel) = footer(ui, "Unstack  ▸", pal);
+                if run {
+                    if val == sub { *err = Some("Data column and subscripts column must be different.".into()); } else {
+                        let mut trial = project.sheets[sheet].clone();
+                        let created = trial.unstack_by(*val, *sub, prefix);
+                        if created.is_empty() { *err = Some("No non-empty group levels found in the subscripts column.".into()); } else {
+                            hist.push(project);
+                            project.sheets[sheet] = trial;
+                            *err = None;
+                            ev = ToolEvent::Notice(format!("Unstacked into {} column(s): {}", created.len(), created.iter().take(4).cloned().collect::<Vec<_>>().join(", ")));
+                        }
+                    }
+                }
+                if cancel { ev = ToolEvent::Close; }
+            }
+            Tool::Transpose { cols, name, err } => {
+                ui.label("Columns to transpose (leave all unchecked to transpose every column):");
+                col_multi(ui, cols, &project.sheets[sheet], false, pal);
+                ui.horizontal(|ui| { ui.label("New worksheet name:"); ui.add(egui::TextEdit::singleline(name).desired_width(240.0)); });
+                err_box(ui, err, pal);
+                let (run, cancel) = footer(ui, "Transpose  ▸", pal);
+                if run {
+                    let ws = &project.sheets[sheet];
+                    if ws.used_rows() == 0 { *err = Some("This worksheet has no data rows to transpose.".into()); } else {
+                        let nm = if name.trim().is_empty() { format!("{} (Transposed)", ws.name) } else { name.trim().to_string() };
+                        let new_ws = ws.transpose_sheet(cols, &nm);
+                        hist.push(project);
+                        project.sheets.push(new_ws);
+                        ev = ToolEvent::NewSheet(format!("Created transposed worksheet “{nm}”"));
+                    }
+                }
+                if cancel { ev = ToolEvent::Close; }
+            }
+            Tool::Subset { expr, name, err } => {
+                ui.label("Condition expression (rows with a non-zero / true result are kept):");
+                ui.add(egui::TextEdit::singleline(expr).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace).hint_text("e.g.  Diameter > 10.0   or   Weight >= mean(Weight) and Machine = \"Machine A\""));
+                ui.horizontal(|ui| { ui.label("New worksheet name:"); ui.add(egui::TextEdit::singleline(name).desired_width(240.0)); });
+                err_box(ui, err, pal);
+                let (run, cancel) = footer(ui, "Create Subset  ▸", pal);
+                if run {
+                    let ws = &project.sheets[sheet];
+                    if expr.trim().is_empty() { *err = Some("Enter a filter condition such as Diameter > 10.0.".into()); } else {
+                        match calc::eval_mask(expr, ws) {
+                            Err(e) => *err = Some(e),
+                            Ok(mask) if !mask.iter().any(|b| *b) => *err = Some("No rows matched that condition.".into()),
+                            Ok(mask) => {
+                                let nm = if name.trim().is_empty() { format!("{} (Subset)", ws.name) } else { name.trim().to_string() };
+                                let kept = mask.iter().filter(|b| **b).count();
+                                let new_ws = ws.subset_sheet(&mask, &nm);
+                                hist.push(project);
+                                project.sheets.push(new_ws);
+                                ev = ToolEvent::NewSheet(format!("Created subset “{nm}” with {kept} matching row(s)"));
+                            }
+                        }
+                    }
+                }
+                if cancel { ev = ToolEvent::Close; }
+            }
+            Tool::Recode { col, map, target, err } => {
+                let ws = &project.sheets[sheet];
+                *col = (*col).min(ws.cols.len().saturating_sub(1));
+                ui.horizontal(|ui| {
+                    ui.label("Source column:");
+                    egui::ComboBox::from_id_salt("rcc").selected_text(ws.cols.get(*col).map(|c| c.name.clone()).unwrap_or_default()).show_ui(ui, |ui| { for (i, c) in ws.cols.iter().enumerate() { ui.selectable_value(col, i, &c.name); } });
+                });
+                ui.label("Mappings (one per line:  old_value = new_value)");
+                ui.add(egui::TextEdit::multiline(map).desired_rows(4).desired_width(f32::INFINITY).hint_text("Machine A = Line 1\nMachine B = Line 2\nMachine C = Line 3"));
+                ui.horizontal(|ui| { ui.label("Store result in column"); ui.add(egui::TextEdit::singleline(target).desired_width(185.0)); });
+                err_box(ui, err, pal);
+                let (run, cancel) = footer(ui, "Recode  ▸", pal);
+                if run && !ws.cols.is_empty() {
+                    let pairs: Vec<(String, String)> = map.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim().to_string(), v.trim().to_string())).collect();
+                    if pairs.is_empty() { *err = Some("Enter at least one mapping line using 'old = new'.".into()); } else {
+                        let c = &ws.cols[*col];
+                        let out: Vec<String> = (0..ws.used_rows()).map(|r| { let cur = c.display(r); pairs.iter().rev().find(|(k, _)| *k == cur).map(|(_, v)| v.clone()).unwrap_or(cur) }).collect();
+                        let numeric = out.iter().any(|s| !s.is_empty()) && out.iter().filter(|s| !s.is_empty()).all(|s| parse_number(s).is_some());
+                        let vals = if numeric { Values::Num(out.iter().map(|s| parse_number(s)).collect()) } else { Values::Text(out) };
+                        hist.push(project);
+                        project.sheets[sheet].set_column(target, vals);
+                        *err = None;
+                        ev = ToolEvent::Notice(format!("Recoded {} value(s) into “{}”", pairs.len(), target.trim()));
+                    }
+                }
+                if cancel { ev = ToolEvent::Close; }
+            }
+            Tool::Doe { factors, reps, center, randomize, err } => {
+                let mut k = factors.len();
+                ui.horizontal(|ui| {
+                    ui.label("Number of factors (2–6):"); ui.add(egui::DragValue::new(&mut k).range(2..=6));
+                    ui.label("Replicates:"); ui.add(egui::DragValue::new(reps).range(1..=20));
+                    ui.label("Center points:"); ui.add(egui::DragValue::new(center).range(0..=20));
+                });
+                while factors.len() < k { factors.push((DOE_DEFAULTS[factors.len()].to_string(), -1.0, 1.0)); }
+                factors.truncate(k);
+                ui.checkbox(randomize, "Randomize run order");
+                egui::Grid::new("doe_f").num_columns(6).spacing([8.0, 6.0]).show(ui, |ui| {
+                    for (i, (nm, lo, hi)) in factors.iter_mut().enumerate() {
+                        ui.label(format!("Factor {}:", (b'A' + i as u8) as char));
+                        ui.add(egui::TextEdit::singleline(nm).desired_width(140.0));
+                        ui.label("Low:"); ui.add(egui::DragValue::new(lo).speed(0.1));
+                        ui.label("High:"); ui.add(egui::DragValue::new(hi).speed(0.1));
+                        ui.end_row();
+                    }
+                });
+                err_box(ui, err, pal);
+                let (run, cancel) = footer(ui, "Create Design  ▸", pal);
+                if run {
+                    let mut seen = std::collections::HashSet::new();
+                    *err = None;
+                    for (nm, lo, hi) in factors.iter() {
+                        let n = nm.trim();
+                        if n.is_empty() { *err = Some("Every factor must have a name.".into()); break; }
+                        if !seen.insert(n.to_lowercase()) { *err = Some(format!("Duplicate factor name “{n}”.")); break; }
+                        if lo == hi { *err = Some(format!("Low and High levels for “{n}” must be different.")); break; }
+                    }
+                    if err.is_none() {
+                        let f: Vec<(String, f64, f64)> = factors.iter().map(|(n, l, h)| (n.trim().to_string(), *l, *h)).collect();
+                        let seed = if *randomize { crate::rng::Rng::from_time().next_u64() } else { 42 };
+                        match crate::data::make_factorial_2level(&f, *reps, *center, *randomize, seed, &format!("DOE 2^{} Factorial", f.len())) {
+                            Ok(ws) => {
+                                let runs = ws.used_rows();
+                                hist.push(project);
+                                project.sheets.push(ws);
+                                ev = ToolEvent::NewSheet(format!("Created {runs}-run 2^{} factorial design — enter measurements in “Response”", f.len()));
+                            }
+                            Err(e) => *err = Some(e),
+                        }
                     }
                 }
                 if cancel { ev = ToolEvent::Close; }

@@ -108,6 +108,7 @@ pub fn anderson_darling(x: &[f64]) -> (f64, f64) {
     let s = sorted(x);
     let n = s.len();
     let (m, sdv) = (mean(&s), sd(&s));
+    if n < 3 || !(sdv > 0.0) { return (f64::NAN, f64::NAN); }
     let nf = n as f64;
     let mut a2 = -nf;
     for i in 0..n {
@@ -117,7 +118,7 @@ pub fn anderson_darling(x: &[f64]) -> (f64, f64) {
     }
     let a = a2 * (1.0 + 0.75 / nf + 2.25 / (nf * nf));
     let p = if a >= 0.6 { (1.2937 - 5.709 * a + 0.0186 * a * a).exp() }
-        else if a > 0.34 { (0.9177 - 4.279 * a - 1.38 * a * a).exp() }
+        else if a >= 0.34 { (0.9177 - 4.279 * a - 1.38 * a * a).exp() }
         else if a > 0.2 { 1.0 - (-8.318 + 42.796 * a - 59.938 * a * a).exp() }
         else { 1.0 - (-13.436 + 101.14 * a - 223.73 * a * a).exp() };
     (a2, p.clamp(0.0, 1.0))
@@ -128,6 +129,7 @@ pub fn jarque_bera(x: &[f64]) -> (f64, f64) {
     let n = x.len() as f64;
     let m = mean(x);
     let m2 = x.iter().map(|v| (v - m).powi(2)).sum::<f64>() / n;
+    if !(m2 > 0.0) { return (f64::NAN, f64::NAN); }
     let m3 = x.iter().map(|v| (v - m).powi(3)).sum::<f64>() / n;
     let m4 = x.iter().map(|v| (v - m).powi(4)).sum::<f64>() / n;
     let s = m3 / m2.powf(1.5);
@@ -139,4 +141,9 @@ pub fn jarque_bera(x: &[f64]) -> (f64, f64) {
 /// Normal-scores for probability plots (Blom plotting positions).
 pub fn plotting_positions(n: usize) -> Vec<f64> {
     (1..=n).map(|i| (i as f64 - 0.375) / (n as f64 + 0.25)).collect()
+}
+
+/// Benard median-rank plotting positions (i − 0.3) / (n + 0.4), used for Weibull plots.
+pub fn median_ranks(n: usize) -> Vec<f64> {
+    (1..=n).map(|i| (i as f64 - 0.3) / (n as f64 + 0.4)).collect()
 }

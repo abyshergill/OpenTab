@@ -20,16 +20,20 @@ pub fn run(kind: Kind, ws: &Worksheet, p: &Params) -> Res {
             for &c in &p.a {
                 let nm = ws.col_label(c);
                 match p.c {
-                    Some(g) => for (lvl, v) in group_data(ws, c, g)? { jobs.push((format!("{nm} [{}={lvl}]", ws.col_label(g)), v, ws.used_rows())); },
-                    None => jobs.push((nm, ws.nums(c), ws.used_rows())),
+                    Some(g) => {
+                        let (y, f) = (ws.num_opt(c), ws.cats(g));
+                        for (lvl, v) in group_data(ws, c, g)? {
+                            let miss = y.iter().zip(&f).filter(|(y, f)| y.is_none() && f.as_deref() == Some(lvl.as_str())).count();
+                            jobs.push((format!("{nm} [{}={lvl}]", ws.col_label(g)), v, miss));
+                        }
+                    }
+                    None => { let v = ws.nums(c); let miss = ws.used_rows() - v.len(); jobs.push((nm, v, miss)); }
                 }
             }
-            let miss: Vec<usize> = p.a.iter().map(|&c| ws.used_rows() - ws.nums(c).len()).collect();
             let (mut r1, mut r2) = (vec![], vec![]);
-            for (i, (nm, v, _)) in jobs.iter().enumerate() {
+            for (nm, v, nmiss) in jobs.iter() {
                 if v.is_empty() { continue; }
                 let d = describe(v);
-                let nmiss = if p.c.is_none() { miss[i] } else { 0 };
                 r1.push(vec![nm.clone(), s(d.n), s(nmiss), f4(d.mean), f4(d.sem), f4(d.sd), f4(d.min), f4(d.q1), f4(d.median), f4(d.q3), f4(d.max)]);
                 r2.push(vec![nm.clone(), f4(d.var), f4(d.cv), f4(d.range), f4(d.iqr), f4(d.sum), f4(d.skew), f4(d.kurt)]);
             }
@@ -186,10 +190,14 @@ pub fn run(kind: Kind, ws: &Worksheet, p: &Params) -> Res {
             let z = (phat - p0) / se0;
             let pz = match p.alt { Alt::TwoSided => 2.0 * norm_cdf(-z.abs()), Alt::Less => norm_cdf(z), Alt::Greater => 1.0 - norm_cdf(z) };
             let sep = (phat * (1.0 - phat) / n).sqrt();
-            let zc = norm_ppf(1.0 - (1.0 - c) / 2.0);
+            let (nl, nu) = match p.alt {
+                Alt::TwoSided => { let zc = norm_ppf(1.0 - (1.0 - c) / 2.0); ((phat - zc * sep).max(0.0), (phat + zc * sep).min(1.0)) }
+                Alt::Less => (0.0, (phat + norm_ppf(c) * sep).min(1.0)),
+                Alt::Greater => ((phat - norm_ppf(c) * sep).max(0.0), 1.0),
+            };
             out.push(Block::Heading("Test and CI for One Proportion".into()));
             out.push(hypothesis_block(&format!("p = {}", f4(p0)), &format!("p {} {}", p.alt.sym(), f4(p0)), alpha));
-            out.push(table(&["X", "N", "Sample p", &format!("{} (exact)", ci_title(p.conf, p.alt)), &format!("{}% CI (normal)", p.conf)], vec![vec![f4(x), f4(n), f4(phat), ci_str(xl, xu), ci_str((phat - zc * sep).max(0.0), (phat + zc * sep).min(1.0))]]));
+            out.push(table(&["X", "N", "Sample p", &format!("{} (exact)", ci_title(p.conf, p.alt)), &format!("{} (normal)", ci_title(p.conf, p.alt))], vec![vec![f4(x), f4(n), f4(phat), ci_str(xl, xu), ci_str(nl, nu)]]));
             out.push(table(&["Method", "Z-Value", "P-Value"], vec![vec!["Normal approximation".into(), f4(z), fp(pz)], vec!["Exact".into(), "".into(), fp(pe)]]));
         }
         TwoProp => {

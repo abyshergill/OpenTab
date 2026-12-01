@@ -111,17 +111,3 @@ pub fn apply(ctx: &egui::Context, p: &Palette) {
         s.text_styles.insert(TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace));
     });
 }
-
-impl Palette {
-    pub fn tone(&self, t: crate::output::Tone) -> Color32 {
-        use crate::output::Tone::*;
-        match t {
-            Series(i) => self.series[i % 8],
-            Danger => self.danger,
-            Warn => self.warn,
-            Good => self.good,
-            Muted => self.muted,
-            Accent => self.accent,
-        }
-    }
-}
