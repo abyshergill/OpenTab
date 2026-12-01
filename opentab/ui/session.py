@@ -1,47 +1,124 @@
-"""Session window: a scrolling list of result cards (tables, key stats, graphs) plus the welcome page."""
+"""Session window: scrolling list of result cards (tables, key stats, interactive customizable graphs) plus welcome page."""
 from __future__ import annotations
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 from PyQt6.QtCore import QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QFont, QGuiApplication
-from PyQt6.QtWidgets import (QAbstractItemView, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel,
-                             QMenu, QPushButton, QScrollArea, QSizePolicy, QTableWidget, QTableWidgetItem, QToolButton,
-                             QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (
+    QAbstractItemView,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QMenu,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QTableWidget,
+    QTableWidgetItem,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from .. import output as O
 from .. import plotting
 from .common import app_pixmap, discard, icon
+from .graph_editor import GraphStyleDialog
 
 
 class PlotCanvas(FigureCanvasQTAgg):
-    def __init__(self, spec: O.PlotSpec, pal, notify):
+    """Interactive Matplotlib canvas supporting post-creation color, palette, and typography editing."""
+
+    def __init__(self, spec: O.PlotSpec, pal, notify, card=None):
         self.fig = Figure(figsize=(6, spec.height / 80), dpi=100)
         super().__init__(self.fig)
-        self.spec, self.pal, self.notify = spec, pal, notify
+        self.spec, self.pal, self.notify, self.card = spec, pal, notify, card
         self.setFixedHeight(int(spec.height))
-        self.setMinimumWidth(320)
+        self.setMinimumWidth(300)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._menu)
-        self.setToolTip("Right-click to save or copy this graph")
+        self.setToolTip("Double-click or right-click to customize colors, fonts, labels, or export")
         plotting.render(spec, self.fig, pal)
+
+    def refresh_plot(self):
+        self.setFixedHeight(int(self.spec.height))
+        plotting.render(self.spec, self.fig, self.pal)
+        self.draw_idle()
+
+    def mouseDoubleClickEvent(self, ev):
+        if ev.button() == Qt.MouseButton.LeftButton:
+            self.customize()
+            return
+        super().mouseDoubleClickEvent(ev)
 
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
         if self.spec.pie is None:
             try:
-                self.fig.tight_layout()
-            except Exception:  # tight_layout can fail on tiny sizes; the plot is still usable
+                self.fig.tight_layout(pad=0.95)
+            except Exception:
                 pass
 
     def wheelEvent(self, ev):
-        ev.ignore()  # let the session scroll
+        ev.ignore()  # let the session scroll smoothly
+
+    def customize(self):
+        siblings = self.card.plot_canvases if self.card is not None else [self]
+        dlg = GraphStyleDialog(self.window(), self.spec, self.pal, sibling_count=len(siblings))
+        if dlg.exec():
+            dlg.apply_to(self.spec, style_only=False)
+            if dlg.apply_all and len(siblings) > 1:
+                for cv in siblings:
+                    if cv is not self:
+                        dlg.apply_to(cv.spec, style_only=True)
+                        cv.refresh_plot()
+            self.refresh_plot()
+            self.notify(f"Updated graph appearance for “{self.spec.title}”")
+
+    def _quick_scheme(self, scheme_key: str):
+        if self.spec.style is None:
+            self.spec.style = O.GraphStyle()
+        self.spec.style.palette_name = scheme_key
+        self.spec.style.custom_colors.clear()
+        self.refresh_plot()
+        self.notify(f"Applied “{O.COLOR_PRESETS[scheme_key][0]}” color scheme")
+
+    def _quick_font(self, fam: str):
+        if self.spec.style is None:
+            self.spec.style = O.GraphStyle()
+        self.spec.style.font_family = fam
+        self.refresh_plot()
+        self.notify(f"Applied “{fam}” font family")
+
+    def reset_style(self):
+        self.spec.style = O.GraphStyle()
+        self.refresh_plot()
+        self.notify("Reset graph colors and fonts to theme defaults")
 
     def _menu(self, pos):
         m = QMenu(self)
-        m.addAction("Save graph as SVG…", lambda: self.save("svg"))
+        m.addAction("Customize colors && fonts…", self.customize)
+        pal_menu = m.addMenu("Quick color scheme")
+        for key, (label, _) in O.COLOR_PRESETS.items():
+            act = pal_menu.addAction(label, lambda k=key: self._quick_scheme(k))
+            act.setCheckable(True)
+            act.setChecked((self.spec.style.palette_name if self.spec.style else "theme") == key)
+        font_menu = m.addMenu("Quick font family")
+        cur_font = self.spec.style.font_family if self.spec.style else "DejaVu Sans"
+        for fam in O.FONT_FAMILIES:
+            act = font_menu.addAction(fam, lambda f=fam: self._quick_font(f))
+            act.setCheckable(True)
+            act.setChecked(cur_font == fam)
+        m.addAction("Reset graph style", self.reset_style)
+        m.addSeparator()
         m.addAction("Save graph as PNG…", lambda: self.save("png"))
+        m.addAction("Save graph as SVG…", lambda: self.save("svg"))
         m.addAction("Save graph as PDF…", lambda: self.save("pdf"))
         m.addAction("Copy graph image", self.copy_image)
         m.exec(self.mapToGlobal(pos))
@@ -59,6 +136,53 @@ class PlotCanvas(FigureCanvasQTAgg):
     def copy_image(self):
         QGuiApplication.clipboard().setPixmap(self.grab())
         self.notify("Copied graph to clipboard")
+
+
+class GraphBlockWidget(QFrame):
+    """Frameless container pairing a PlotCanvas with visible quick actions for Colors & Fonts, Copy, and Export."""
+
+    def __init__(self, spec: O.PlotSpec, pal, notify, card):
+        super().__init__()
+        self.setObjectName("graphWrap")
+        v = QVBoxLayout(self)
+        v.setContentsMargins(8, 6, 8, 8)
+        v.setSpacing(2)
+
+        bar = QHBoxLayout()
+        bar.setContentsMargins(4, 2, 4, 0)
+        bar.setSpacing(6)
+        hint = QLabel("Double-click graph to edit colors & fonts")
+        hint.setObjectName("muted")
+        bar.addWidget(hint)
+        bar.addStretch(1)
+
+        self.canvas = PlotCanvas(spec, pal, notify, card=card)
+
+        style_btn = QPushButton("  Colors && Fonts")
+        style_btn.setObjectName("graphAction")
+        style_btn.setIcon(icon("palette", pal.accent, 14))
+        style_btn.setIconSize(QSize(14, 14))
+        style_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        style_btn.setToolTip("Customize color palette, custom series colors, fonts, labels, and gridlines")
+        style_btn.clicked.connect(self.canvas.customize)
+        bar.addWidget(style_btn)
+
+        copy_btn = QPushButton("Copy")
+        copy_btn.setObjectName("graphAction")
+        copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        copy_btn.setToolTip("Copy graph image to clipboard")
+        copy_btn.clicked.connect(self.canvas.copy_image)
+        bar.addWidget(copy_btn)
+
+        save_btn = QPushButton("Export")
+        save_btn.setObjectName("graphAction")
+        save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        save_btn.setToolTip("Save graph as PNG, SVG, or PDF")
+        save_btn.clicked.connect(lambda: self.canvas.save("png"))
+        bar.addWidget(save_btn)
+
+        v.addLayout(bar)
+        v.addWidget(self.canvas)
 
 
 def _table_widget(b: O.Table) -> QTableWidget:
@@ -82,10 +206,10 @@ def _table_widget(b: O.Table) -> QTableWidget:
     hh.setDefaultAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
     t.verticalHeader().setDefaultSectionSize(24)
     t.resizeColumnsToContents()
-    rows_h = 24 * len(b.rows) + hh.sizeHint().height() + 4
+    rows_h = 24 * len(b.rows) + hh.sizeHint().height() + 6
     t.setFixedHeight(min(rows_h, 460))
     t.setSizeAdjustPolicy(QAbstractItemView.SizeAdjustPolicy.AdjustToContents)
-    width = sum(t.columnWidth(j) for j in range(len(b.headers))) + 6
+    width = sum(t.columnWidth(j) for j in range(len(b.headers))) + 10
     t.setMaximumWidth(width + (14 if rows_h > 460 else 0))
     t.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
     return t
@@ -102,9 +226,9 @@ def _stats_widget(b: O.Stats, pal) -> QFrame:
     for i, (k, v) in enumerate(b.items):
         cell = QVBoxLayout()
         kl = QLabel(k)
-        kl.setStyleSheet(f"color: {pal.muted}; font-size: 11px;")
+        kl.setObjectName("statKey")
         vl = QLabel(v)
-        vl.setStyleSheet("font-size: 17px; font-weight: 700;")
+        vl.setObjectName("statVal")
         vl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         cell.addWidget(kl)
         cell.addWidget(vl)
@@ -119,6 +243,7 @@ class OutputCard(QFrame):
     def __init__(self, entry: O.OutputEntry, number: int, pal, notify, wide: bool):
         super().__init__()
         self.entry, self.pal, self.notify = entry, pal, notify
+        self.plot_canvases: list[PlotCanvas] = []
         self.setObjectName("card")
         v = QVBoxLayout(self)
         v.setContentsMargins(16, 14, 16, 16)
@@ -138,25 +263,53 @@ class OutputCard(QFrame):
         head.addLayout(tv)
         head.addStretch(1)
         self.number_label = sub
-        for name, tip, fn in (("copy", "Copy results as text", self.copy_text), ("chevron", "Collapse / expand", self.toggle),
-                              ("x", "Remove from session", lambda: self.removed.emit(self))):
-            b = QToolButton()
-            b.setIcon(icon(name, pal.muted, 16))
-            b.setIconSize(QSize(16, 16))
-            b.setToolTip(tip)
-            b.clicked.connect(fn)
-            head.addWidget(b)
+
+        has_plots = any(isinstance(b, O.PlotSpec) for b in entry.blocks)
+        if has_plots:
+            gbtn = QToolButton()
+            gbtn.setIcon(icon("palette", pal.accent, 16))
+            gbtn.setIconSize(QSize(16, 16))
+            gbtn.setToolTip("Customize graph colors & fonts")
+            gbtn.clicked.connect(lambda: self.plot_canvases[0].customize() if self.plot_canvases else None)
+            head.addWidget(gbtn)
+
+        cp_btn = QToolButton()
+        cp_btn.setIcon(icon("copy", pal.muted, 16))
+        cp_btn.setIconSize(QSize(16, 16))
+        cp_btn.setToolTip("Copy results as text")
+        cp_btn.clicked.connect(self.copy_text)
+        head.addWidget(cp_btn)
+
+        self.chev_btn = QToolButton()
+        self.chev_btn.setIcon(icon("chevron_down", pal.muted, 16))
+        self.chev_btn.setIconSize(QSize(16, 16))
+        self.chev_btn.setToolTip("Collapse / expand")
+        self.chev_btn.clicked.connect(self.toggle)
+        head.addWidget(self.chev_btn)
+
+        rm_btn = QToolButton()
+        rm_btn.setIcon(icon("x", pal.muted, 16))
+        rm_btn.setIconSize(QSize(16, 16))
+        rm_btn.setToolTip("Remove from session")
+        rm_btn.clicked.connect(lambda: self.removed.emit(self))
+        head.addWidget(rm_btn)
+
         v.addLayout(head)
         self.body = QWidget()
-        self.body.setStyleSheet("background: transparent;")
+        self.body.setObjectName("cardBody")
         bl = QVBoxLayout(self.body)
         bl.setContentsMargins(8, 8, 0, 0)
-        bl.setSpacing(8)
+        bl.setSpacing(10)
         self._fill(bl, wide)
         v.addWidget(self.body)
 
     def set_number(self, n):
         self.number_label.setText(f"#{n}  ·  {self.entry.subtitle}")
+
+    def _make_graph(self, spec: O.PlotSpec) -> GraphBlockWidget:
+        gw = GraphBlockWidget(spec, self.pal, self.notify, self)
+        self.plot_canvases.append(gw.canvas)
+        return gw
 
     def _fill(self, bl, wide):
         blocks = self.entry.blocks
@@ -164,15 +317,26 @@ class OutputCard(QFrame):
         while i < len(blocks):
             b = blocks[i]
             nxt = blocks[i + 1] if i + 1 < len(blocks) else None
-            if (wide and isinstance(b, O.PlotSpec) and isinstance(nxt, O.PlotSpec) and b.height <= 300 and nxt.height <= 300
-                    and b.pie is None and nxt.pie is None):
+            if (
+                wide
+                and isinstance(b, O.PlotSpec)
+                and isinstance(nxt, O.PlotSpec)
+                and b.height <= 300
+                and nxt.height <= 300
+                and b.pie is None
+                and nxt.pie is None
+            ):
                 row = QHBoxLayout()
-                row.addWidget(PlotCanvas(b, self.pal, self.notify))
-                row.addWidget(PlotCanvas(nxt, self.pal, self.notify))
+                row.setSpacing(10)
+                row.addWidget(self._make_graph(b))
+                row.addWidget(self._make_graph(nxt))
                 bl.addLayout(row)
                 i += 2
                 continue
-            bl.addWidget(self._block(b)) if not isinstance(b, O.Table) else self._add_table(bl, b)
+            if isinstance(b, O.Table):
+                self._add_table(bl, b)
+            else:
+                bl.addWidget(self._block(b))
             i += 1
 
     def _add_table(self, bl, b):
@@ -189,7 +353,7 @@ class OutputCard(QFrame):
             return l
         if isinstance(b, O.Text):
             l = QLabel(b.text)
-            f = QFont("Menlo")
+            f = QFont("DejaVu Sans Mono")
             f.setStyleHint(QFont.StyleHint.Monospace)
             l.setFont(f)
             l.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -203,11 +367,13 @@ class OutputCard(QFrame):
         if isinstance(b, O.Stats):
             return _stats_widget(b, self.pal)
         if isinstance(b, O.PlotSpec):
-            return PlotCanvas(b, self.pal, self.notify)
+            return self._make_graph(b)
         return QLabel(str(b))
 
     def toggle(self):
-        self.body.setVisible(not self.body.isVisible())
+        vis = not self.body.isVisible()
+        self.body.setVisible(vis)
+        self.chev_btn.setIcon(icon("chevron_down" if vis else "chevron", self.pal.muted, 16))
 
     def copy_text(self):
         QGuiApplication.clipboard().setText(O.entry_to_text(self.entry))
@@ -219,12 +385,14 @@ class SessionView(QScrollArea):
 
     def __init__(self, notify):
         super().__init__()
+        self.setObjectName("sessionScroll")
         self.notify = notify
         self.pal = None
         self.entries: list[O.OutputEntry] = []
         self.cards: list[OutputCard] = []
         self.setWidgetResizable(True)
         self.inner = QWidget()
+        self.inner.setObjectName("sessionInner")
         self.lay = QVBoxLayout(self.inner)
         self.lay.setContentsMargins(18, 16, 18, 16)
         self.lay.setSpacing(14)
@@ -251,9 +419,9 @@ class SessionView(QScrollArea):
             self.welcome = self._welcome()
             self.lay.addWidget(self.welcome)
             return
+        self.lay.addStretch(1)
         for i, e in enumerate(self.entries):
             self._append_card(e, i + 1)
-        self.lay.addStretch(1)
 
     def _append_card(self, e, n):
         card = OutputCard(e, n, self.pal, self.notify, self._wide())
@@ -295,56 +463,74 @@ class SessionView(QScrollArea):
 
     # ------------------------------------------------------------------ welcome
     def _welcome(self):
-        pal = self.pal
         w = QWidget()
+        w.setObjectName("transparentHost")
         v = QVBoxLayout(w)
         v.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
-        v.addSpacing(40)
+        v.addSpacing(34)
         logo = QLabel()
-        logo.setPixmap(app_pixmap(96))
+        logo.setPixmap(app_pixmap(92))
         logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
         v.addWidget(logo)
         t = QLabel("Welcome to OpenTab")
-        t.setStyleSheet("font-size: 28px; font-weight: 700;")
+        t.setObjectName("heroTitle")
         t.setAlignment(Qt.AlignmentFlag.AlignCenter)
         v.addWidget(t)
-        s = QLabel("Open-source statistical analysis, built in Python with PyQt6. Import data, run analyses, and see results here.")
+        s = QLabel(
+            "Minitab-style statistical engineering workbench — SPC, Capability Sixpack, Gage R&R, DOE, ANOVA, "
+            "Regression, Weibull Reliability, and customizable graphs."
+        )
         s.setObjectName("muted")
+        s.setWordWrap(True)
+        s.setMaximumWidth(680)
         s.setAlignment(Qt.AlignmentFlag.AlignCenter)
         v.addWidget(s)
         v.addSpacing(16)
         row = QHBoxLayout()
         row.addStretch(1)
-        for text, cmd, primary in (("Load sample data", "sample", True), ("Import CSV…", "import", False), ("Open project…", "open", False)):
+        for text, cmd, primary in (
+            ("Load sample data", "sample", True),
+            ("Import CSV / Excel…", "import", False),
+            ("Open project…", "open", False),
+        ):
             b = QPushButton(text)
             if primary:
                 b.setObjectName("primary")
-            b.setMinimumSize(150, 36)
+            b.setMinimumSize(156, 36)
             b.clicked.connect(lambda _=False, c=cmd: self.command.emit(c))
             row.addWidget(b)
         row.addStretch(1)
         v.addLayout(row)
         v.addSpacing(24)
-        qs = QLabel("QUICK START")
+        qs = QLabel("QUICK START ANALYSES")
         qs.setObjectName("section")
         qs.setAlignment(Qt.AlignmentFlag.AlignCenter)
         v.addWidget(qs)
-        row = QHBoxLayout()
-        row.addStretch(1)
-        for kind, title, desc in (("Descriptive", "Descriptive Stats", "Summarize your data"), ("TwoSampleT", "2-Sample t", "Compare two groups"),
-                                  ("Regression", "Regression", "Model relationships"), ("IMR", "I-MR Chart", "Monitor a process"),
-                                  ("Capability", "Capability", "Cp, Cpk, Ppk")):
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(10)
+        quick_items = (
+            ("Descriptive", "Descriptive Stats", "Mean, StDev, IQR & histograms"),
+            ("TwoSampleT", "2-Sample t Test", "Compare two group means"),
+            ("Regression", "Multiple Regression", "OLS, VIF & 4-in-1 residuals"),
+            ("IMR", "I-MR Control Chart", "Shewhart & Nelson SPC rules"),
+            ("CapabilitySixpack", "Capability Sixpack", "SPC + Normality + Cp/Cpk/Ppk"),
+            ("GageRR", "Gage R&R (MSA)", "Crossed repeatability & operators"),
+        )
+        for idx, (kind, title, desc) in enumerate(quick_items):
             b = QPushButton(f"{title}\n{desc}")
-            b.setMinimumSize(150, 58)
+            b.setObjectName("welcomeCard")
+            b.setMinimumSize(200, 58)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
-            b.setStyleSheet(f"QPushButton {{ background: {pal.card}; border: 1px solid {pal.border}; border-radius: 12px; text-align: left; padding: 10px 12px; }}"
-                            f"QPushButton:hover {{ border-color: {pal.accent}; }}")
             b.clicked.connect(lambda _=False, k=kind: self.command.emit(f"analysis:{k}"))
-            row.addWidget(b)
-        row.addStretch(1)
-        v.addLayout(row)
+            grid.addWidget(b, idx // 3, idx % 3)
+        hwrap = QHBoxLayout()
+        hwrap.addStretch(1)
+        hwrap.addLayout(grid)
+        hwrap.addStretch(1)
+        v.addLayout(hwrap)
         v.addSpacing(18)
-        tip = QLabel("Tip: press Ctrl+K (⌘K on macOS) to search every command")
+        tip = QLabel("Tip: press Ctrl+K to search commands · Ctrl+E to repeat last dialog · Double-click any graph to edit colors & fonts")
         tip.setObjectName("muted")
         tip.setAlignment(Qt.AlignmentFlag.AlignCenter)
         v.addWidget(tip)

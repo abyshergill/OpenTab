@@ -1,4 +1,4 @@
-"""Main window: menus, toolbar, navigator, session / worksheet views, command palette, files, undo / redo."""
+"""Main window: Minitab menus, toolbar, navigator, session / worksheet split views, formula bar, command palette, files, undo / redo."""
 from __future__ import annotations
 
 import re
@@ -7,17 +7,47 @@ from pathlib import Path
 
 from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtGui import QAction, QIcon, QKeySequence
-from PyQt6.QtWidgets import (QApplication, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel,
-                             QMainWindow, QMenu, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter, QToolBar, QVBoxLayout,
-                             QWidget)
+from PyQt6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSplitter,
+    QToolBar,
+    QVBoxLayout,
+    QWidget,
+)
 
 from .. import __version__
 from .. import analysis as A
+from .. import calc
 from .. import output as O
+from .. import plotting
 from .. import stats as S
 from ..analysis import AnalysisError, Kind, Params
-from ..data import Project, Worksheet, fmt_num, parse_delimited, sample_data, sniff_delimiter, to_csv
-from ..theme import DARK, LIGHT, stylesheet
+from ..data import (
+    Project,
+    Worksheet,
+    fmt_num,
+    parse_delimited,
+    parse_excel,
+    sample_data,
+    sniff_delimiter,
+    to_csv,
+    to_excel,
+)
+from ..theme import DARK, LIGHT, build_qpalette, stylesheet
 from .common import History, app_pixmap, clear_layout, discard, icon
 from .dialogs import AnalysisDialog
 from .grid import Grid
@@ -25,18 +55,42 @@ from .palette import CommandPalette
 from .session import SessionView
 from .tools import TOOL_ORDER, TOOLS, ToolDialog
 
-ACTIONS = [("Load sample data", "act:sample"), ("Import CSV…", "act:import"), ("Export worksheet as CSV…", "act:export_csv"),
-           ("Export session as text…", "act:export_session"), ("Open project…", "act:open"), ("Save project", "act:save"),
-           ("New worksheet", "act:new_sheet"), ("Toggle dark / light theme", "act:theme"), ("Toggle split view", "act:split"),
-           ("Undo", "act:undo"), ("Redo", "act:redo"), ("Clear session output", "act:clear"), ("Keyboard shortcuts", "act:shortcuts")]
+ACTIONS = [
+    ("Load sample data", "act:sample"),
+    ("Import CSV / Excel…", "act:import"),
+    ("Export worksheet as CSV…", "act:export_csv"),
+    ("Export worksheet as Excel (.xlsx)…", "act:export_xlsx"),
+    ("Export session as HTML report…", "act:export_html"),
+    ("Export session as text…", "act:export_session"),
+    ("Open project…", "act:open"),
+    ("Save project", "act:save"),
+    ("New worksheet", "act:new_sheet"),
+    ("Repeat last dialog", "act:repeat"),
+    ("Toggle dark / light theme", "act:theme"),
+    ("Split view: Top / Bottom (Session + Worksheet)", "act:split_v"),
+    ("Split view: Left / Right (Session + Worksheet)", "act:split_h"),
+    ("Show / Hide project navigator", "act:nav"),
+    ("Undo", "act:undo"),
+    ("Redo", "act:redo"),
+    ("Clear session output", "act:clear"),
+    ("Keyboard shortcuts", "act:shortcuts"),
+]
 
-SHORTCUTS = [("Ctrl/⌘+K", "Command palette"), ("Ctrl/⌘+S · Ctrl/⌘+O", "Save / open project"), ("Ctrl/⌘+N", "New worksheet"),
-             ("Ctrl/⌘+Z · Ctrl/⌘+Shift+Z", "Undo / redo"), ("Arrow keys, Tab", "Move in the grid (Shift extends selection)"),
-             ("Type · Enter · F2", "Edit the current cell (Enter moves down)"),
-             ("Ctrl/⌘+C · X · V", "Copy / cut / paste cells (tab-separated, Excel compatible)"), ("Delete", "Clear selected cells"),
-             ("Ctrl/⌘+A", "Select all cells"), ("Click header", "Select a column"),
-             ("Right-click header", "Sort, convert, insert, clear or delete columns"), ("Double-click header", "Rename column"),
-             ("Right-click graph", "Save as SVG / PNG / PDF, or copy")]
+SHORTCUTS = [
+    ("Ctrl/⌘+K", "Command palette (fuzzy search all 52 analyses & tools)"),
+    ("Ctrl/⌘+E", "Repeat last analysis or tool dialog (Minitab shortcut)"),
+    ("Ctrl/⌘+S · Ctrl/⌘+O", "Save / open OpenTab project (.otp)"),
+    ("Ctrl/⌘+N", "New worksheet"),
+    ("Ctrl/⌘+Z · Ctrl/⌘+Shift+Z", "Undo / redo"),
+    ("Ctrl/⌘+Shift+L", "Switch split orientation (Top/Bottom vs Left/Right)"),
+    ("Ctrl/⌘+B", "Show / hide project navigator panel"),
+    ("Arrow keys, Tab", "Move in the worksheet (Shift extends selection)"),
+    ("Type · Enter · F2", "Edit cell ('*' enters a missing numeric value)"),
+    ("Ctrl/⌘+C · X · V", "Copy / cut / paste cells (Excel & Minitab TSV compatible)"),
+    ("Delete", "Clear selected cells"),
+    ("Double-click graph", "Customize graph colors, palettes, fonts, labels & layout"),
+    ("Right-click graph", "Quick color scheme, quick font family, or export PNG / SVG / PDF"),
+]
 
 
 class MainWindow(QMainWindow):
@@ -46,8 +100,11 @@ class MainWindow(QMainWindow):
         self.sheet = 0
         self.view = "session"  # or "sheet"
         self.split = split
+        self.split_vertical = True  # True = Minitab classic Session (top) / Worksheet (bottom)
+        self.show_nav_columns = False  # Keep column list hidden by default to avoid side-panel clutter
         self.hist = History()
         self.saved: dict[Kind, Params] = {}
+        self.last_command: tuple[str, object] | None = None
         self.next_id = 1
         self.file: Path | None = None
         self.dark = not light
@@ -58,7 +115,7 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle("OpenTab")
         self.setWindowIcon(QIcon(app_pixmap(256)))
-        self.resize(1360, 840)
+        self.resize(1380, 860)
         self.setMinimumSize(960, 600)
 
         self.session = SessionView(self.notify)
@@ -98,7 +155,9 @@ class MainWindow(QMainWindow):
 
     def sheet_changed(self):
         self.grid.set_sheet(self.ws())
+        self.refresh_tabs()
         self.refresh_nav()
+        self._update_cellbar()
         self._update_status()
 
     def refresh_all(self):
@@ -140,8 +199,11 @@ class MainWindow(QMainWindow):
         self._act(f, "Save project", lambda: self.save_project(False), "Ctrl+S")
         self._act(f, "Save project as…", lambda: self.save_project(True), "Ctrl+Shift+S")
         f.addSeparator()
-        self._act(f, "Import CSV…", self.import_csv)
+        self._act(f, "Import CSV / TSV / Excel…", self.import_csv)
         self._act(f, "Export worksheet as CSV…", self.export_csv)
+        self._act(f, "Export worksheet as Excel (.xlsx)…", self.export_excel)
+        f.addSeparator()
+        self._act(f, "Export session as HTML report…", self.export_html_session)
         self._act(f, "Export session as text…", self.export_session)
         f.addSeparator()
         self._act(f, "Load sample data", self.load_sample)
@@ -151,42 +213,64 @@ class MainWindow(QMainWindow):
         e = mb.addMenu("&Edit")
         self.undo_act = self._act(e, "Undo", self.undo, "Ctrl+Z")
         self.redo_act = self._act(e, "Redo", self.redo, "Ctrl+Shift+Z")
+        self.repeat_act = self._act(e, "Repeat last dialog", self.repeat_last_dialog, "Ctrl+E")
         e.addSeparator()
         self._act(e, "Copy cells", self.grid.copy)
         self._act(e, "Cut cells", lambda: (self.grid.copy(), self.grid.clear_selection()))
         self._act(e, "Paste cells", self.grid.paste)
+        self._act(e, "Fill down selected cells", self.grid.fill_down_selection, "Ctrl+D")
         self._act(e, "Clear selected cells", self.grid.clear_selection)
         e.addSeparator()
         self._act(e, "Clear session output", self.clear_session)
 
         d = mb.addMenu("&Data")
-        for t in ("Sort", "Stack", "Standardize", "Pattern"):
+        for t in ("Subset", "Sort", "Stack", "Unstack", "Transpose", "Recode", "Standardize", "Pattern"):
             self._act(d, TOOLS[t][0], lambda t=t: self.open_tool(t))
 
         c = mb.addMenu("&Calc")
         for t in ("Calculator", "Random", "ProbDist"):
             self._act(c, TOOLS[t][0], lambda t=t: self.open_tool(t))
+        c.addSeparator()
         self._act(c, Kind.ColumnStats.title, lambda: self.open_analysis(Kind.ColumnStats))
 
         s = mb.addMenu("&Stat")
-        for name, kinds in (("Basic Statistics", A.BASIC), ("Regression", A.REGR), ("ANOVA", A.ANOVA),
-                            ("Nonparametrics", A.NONPAR), ("Time Series", A.TSERIES)):
-            self._kind_menu(s.addMenu(name), kinds)
+        self._kind_menu(s.addMenu("Basic Statistics"), A.BASIC)
+        self._kind_menu(s.addMenu("Regression"), A.REGR)
+        self._kind_menu(s.addMenu("ANOVA"), A.ANOVA)
+        doe_m = s.addMenu("DOE (Factorial)")
+        self._act(doe_m, "Create 2-Level Factorial Design…", lambda: self.open_tool("CreateDOE"))
+        self._kind_menu(doe_m, A.DOE)
+        self._kind_menu(s.addMenu("Control Charts"), A.CONTROL)
+        self._kind_menu(s.addMenu("Quality Tools && MSA"), A.QUALITY)
+        self._kind_menu(s.addMenu("Reliability / Survival"), A.RELIAB)
+        self._kind_menu(s.addMenu("Multivariate"), A.MULTIVAR)
+        self._kind_menu(s.addMenu("Nonparametrics"), A.NONPAR)
+        self._kind_menu(s.addMenu("Time Series"), A.TSERIES)
         s.addSeparator()
         self._kind_menu(s, [Kind.SampleSize])
 
         self._kind_menu(mb.addMenu("&Graph"), A.GRAPHS)
+
         q = mb.addMenu("&Quality")
         self._kind_menu(q.addMenu("Control Charts"), A.CONTROL)
         self._kind_menu(q, A.QUALITY)
 
         v = mb.addMenu("&View")
         self.theme_act = self._act(v, "Switch to light theme", self.toggle_theme)
-        self.split_act = self._act(v, "Split view (session + worksheet)", self.toggle_split)
-        self.split_act.setCheckable(True)
-        self.nav_act = self._act(v, "Show navigator", self.toggle_nav)
+        v.addSeparator()
+        self.split_v_act = self._act(v, "Split Top / Bottom (Session + Worksheet)", lambda: self.set_split_mode("vertical"))
+        self.split_v_act.setCheckable(True)
+        self.split_h_act = self._act(v, "Split Left / Right (Session + Worksheet)", lambda: self.set_split_mode("horizontal"))
+        self.split_h_act.setCheckable(True)
+        self.orient_act = self._act(v, "Switch split orientation", self.toggle_split_orientation, "Ctrl+Shift+L")
+        self.split_act = self.split_v_act
+        v.addSeparator()
+        self.nav_act = self._act(v, "Show project navigator", self.toggle_nav, "Ctrl+B")
         self.nav_act.setCheckable(True)
         self.nav_act.setChecked(True)
+        self.nav_cols_act = self._act(v, "Show worksheet columns in navigator", self.toggle_nav_columns)
+        self.nav_cols_act.setCheckable(True)
+        self.nav_cols_act.setChecked(self.show_nav_columns)
         v.addSeparator()
         self._act(v, "Zoom in", lambda: self.set_zoom(self.zoom + 0.1), "Ctrl+=")
         self._act(v, "Zoom out", lambda: self.set_zoom(self.zoom - 0.1), "Ctrl+-")
@@ -215,40 +299,50 @@ class MainWindow(QMainWindow):
 
         add("open", "Open project (Ctrl+O)", self.open_project)
         add("save", "Save project (Ctrl+S)", lambda: self.save_project(False))
-        add("download", "Import CSV", self.import_csv)
+        add("download", "Import CSV / Excel", self.import_csv)
         tb.addSeparator()
         self.tb_undo = add("undo", "Undo (Ctrl+Z)", self.undo)
         self.tb_redo = add("redo", "Redo (Ctrl+Shift+Z)", self.redo)
+        self.tb_repeat = add("repeat", "Repeat last dialog (Ctrl+E)", self.repeat_last_dialog)
         tb.addSeparator()
-        add("sheet_plus", "New worksheet", self.new_sheet)
+        add("sheet_plus", "New worksheet (Ctrl+N)", self.new_sheet)
         add("calc", "Calculator", lambda: self.open_tool("Calculator"))
         tb.addSeparator()
         add("sigma", "Descriptive statistics", lambda: self.open_analysis(Kind.Descriptive))
-        add("target", "1-sample t", lambda: self.open_analysis(Kind.OneSampleT))
+        add("target", "I-MR Control Chart", lambda: self.open_analysis(Kind.IMR))
         add("trend", "Regression", lambda: self.open_analysis(Kind.Regression))
         add("bars", "Histogram", lambda: self.open_analysis(Kind.Histogram))
         add("scatter", "Scatterplot", lambda: self.open_analysis(Kind.Scatter))
-        add("curve", "Capability analysis", lambda: self.open_analysis(Kind.Capability))
+        add("curve", "Capability Sixpack", lambda: self.open_analysis(Kind.CapabilitySixpack))
         spacer = QWidget()
         spacer.setObjectName("spacer")
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         tb.addWidget(spacer)
         self.search_btn = QPushButton("  Search commands     Ctrl+K")
         self.search_btn.setObjectName("search")
-        self.search_btn.setMinimumWidth(230)
+        self.search_btn.setMinimumWidth(225)
+        self.search_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.search_btn.clicked.connect(self.open_palette)
         tb.addWidget(self.search_btn)
-        self.tb_split = add("columns", "Split view", self.toggle_split)
-        self.tb_theme = add("sun", "Toggle theme", self.toggle_theme)
+        self.tb_nav = add("sidebar", "Show / hide project navigator (Ctrl+B)", self.toggle_nav)
+        self.tb_nav.setCheckable(True)
+        self.tb_nav.setChecked(True)
+        self.tb_split_v = add("split_v", "Split Top / Bottom (Session above Worksheet)", lambda: self.set_split_mode("vertical"))
+        self.tb_split_v.setCheckable(True)
+        self.tb_split_h = add("columns", "Split Left / Right (Session beside Worksheet)", lambda: self.set_split_mode("horizontal"))
+        self.tb_split_h.setCheckable(True)
+        self.tb_split = self.tb_split_v
+        self.tb_theme = add("sun", "Toggle Dark / Light theme", self.toggle_theme)
 
     def _build_central(self):
         root = QWidget()
+        root.setObjectName("centralHost")
         h = QHBoxLayout(root)
         h.setContentsMargins(0, 0, 0, 0)
         h.setSpacing(0)
         self.nav = QFrame()
         self.nav.setObjectName("nav")
-        self.nav.setFixedWidth(260)
+        self.nav.setFixedWidth(256)
         nv = QVBoxLayout(self.nav)
         nv.setContentsMargins(12, 10, 8, 8)
         brand = QHBoxLayout()
@@ -258,13 +352,20 @@ class MainWindow(QMainWindow):
         bt = QVBoxLayout()
         bt.setSpacing(0)
         n1 = QLabel("OpenTab")
-        n1.setStyleSheet("font-size: 17px; font-weight: 700;")
+        n1.setObjectName("brandTitle")
         n2 = QLabel("Statistical workbench")
         n2.setObjectName("muted")
         bt.addWidget(n1)
         bt.addWidget(n2)
         brand.addLayout(bt)
         brand.addStretch(1)
+        self.nav_hide_btn = QPushButton()
+        self.nav_hide_btn.setObjectName("flat")
+        self.nav_hide_btn.setFixedSize(26, 26)
+        self.nav_hide_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.nav_hide_btn.setToolTip("Hide project navigator (Ctrl+B)")
+        self.nav_hide_btn.clicked.connect(self.toggle_nav)
+        brand.addWidget(self.nav_hide_btn)
         nv.addLayout(brand)
         self.nav_scroll = QScrollArea()
         self.nav_scroll.setWidgetResizable(True)
@@ -272,15 +373,19 @@ class MainWindow(QMainWindow):
         h.addWidget(self.nav)
 
         main = QWidget()
+        main.setObjectName("centralHost")
         mv = QVBoxLayout(main)
         mv.setContentsMargins(10, 8, 10, 6)
         mv.setSpacing(6)
         self.tabs_row = QHBoxLayout()
         self.tabs_row.setSpacing(4)
         mv.addLayout(self.tabs_row)
-        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+
+        self.splitter = QSplitter(Qt.Orientation.Vertical if self.split_vertical else Qt.Orientation.Horizontal)
         self.splitter.addWidget(self.session)
+
         sheet_panel = QWidget()
+        sheet_panel.setObjectName("sheetPanel")
         sp = QVBoxLayout(sheet_panel)
         sp.setContentsMargins(0, 0, 0, 0)
         sp.setSpacing(4)
@@ -288,21 +393,25 @@ class MainWindow(QMainWindow):
         cellbar.setObjectName("cellbar")
         cb = QHBoxLayout(cellbar)
         cb.setContentsMargins(10, 4, 10, 4)
+        cb.setSpacing(8)
         self.cell_addr = QLabel("")
         self.cell_addr.setObjectName("accent")
-        self.cell_val = QLabel("")
+        self.cell_addr.setMinimumWidth(135)
+        self.cell_val = QLineEdit("")
+        self.cell_val.setObjectName("formulaEdit")
+        self.cell_val.setPlaceholderText("Value, '*' for missing, or =expression (e.g. =Weight / Hours)")
+        self.cell_val.setToolTip("Enter '*' for a missing numeric value, '=expression' to compute a column, or right-click column headers to rename/hide/sort.")
+        self.cell_val.returnPressed.connect(self._commit_cellbar)
         cb.addWidget(self.cell_addr)
-        cb.addWidget(QLabel("│"))
+        sep = QLabel("│")
+        sep.setObjectName("muted")
+        cb.addWidget(sep)
         cb.addWidget(self.cell_val, 1)
-        hint = QLabel("Type to edit · Enter/Tab to move · Ctrl+C/V copy & paste · right-click headers for options")
-        hint.setObjectName("muted")
-        hint.setStyleSheet("font-size: 11px;")
-        cb.addWidget(hint)
         sp.addWidget(cellbar)
         sp.addWidget(self.grid, 1)
         self.sheet_panel = sheet_panel
         self.splitter.addWidget(sheet_panel)
-        self.splitter.setSizes([700, 600])
+        self.splitter.setSizes([460, 360] if self.split_vertical else [700, 600])
         mv.addWidget(self.splitter, 1)
         h.addWidget(main, 1)
         self.setCentralWidget(root)
@@ -320,18 +429,25 @@ class MainWindow(QMainWindow):
 
     # ================================================================================== theme / view
     def apply_theme(self):
+        app = QApplication.instance()
+        if app is not None:
+            app.setPalette(build_qpalette(self.pal))
         css = stylesheet(self.pal)
         if self.zoom != 1.0:
             css = re.sub(r"font-size:\s*([\d.]+)px", lambda m: f"font-size: {float(m.group(1)) * self.zoom:.1f}px", css)
-        QApplication.instance().setStyleSheet(css)
+        if app is not None:
+            app.setStyleSheet(css)
         for a, name in self.tb_actions:
-            a.setIcon(icon("moon" if (name == "sun" and not self.dark) else name, self.pal.text))
+            icon_name = "moon" if (name == "sun" and not self.dark) else name
+            a.setIcon(icon(icon_name, self.pal.text))
         self.search_btn.setIcon(icon("search", self.pal.muted, 15))
+        self.nav_hide_btn.setIcon(icon("x", self.pal.muted, 14))
         self.status_dot.setStyleSheet(f"color: {self.pal.good}; font-size: 10px;")
         self.sel_label.setStyleSheet(f"color: {self.pal.accent};")
         self.theme_act.setText("Switch to light theme" if self.dark else "Switch to dark theme")
         self.session.set_palette(self.pal)
         self.grid.model_.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, max(len(self.ws().cols) - 1, 0))
+        self.grid.viewport().update()
         self.refresh_tabs()
         self.refresh_nav()
 
@@ -339,25 +455,70 @@ class MainWindow(QMainWindow):
         self.dark = not self.dark
         self.pal = DARK if self.dark else LIGHT
         self.apply_theme()
+        self.notify(f"Switched to {'Dark' if self.dark else 'Light'} theme")
 
     def set_zoom(self, z):
         self.zoom = max(0.8, min(1.6, round(z, 2)))
         self.apply_theme()
-        self.grid.verticalHeader().setDefaultSectionSize(int(24 * self.zoom))
-        self.grid.horizontalHeader().setDefaultSectionSize(int(110 * self.zoom))
+        self.grid.verticalHeader().setDefaultSectionSize(int(25 * self.zoom))
+        self.grid.horizontalHeader().setDefaultSectionSize(int(112 * self.zoom))
+
+    def set_split_mode(self, mode: str):
+        """Switch directly to 'vertical' (Top/Bottom) or 'horizontal' (Left/Right) in 1 click, or unsplit if already in that mode."""
+        want_vertical = mode == "vertical"
+        if self.split and self.split_vertical == want_vertical:
+            self.split = False
+            self._apply_view()
+            self.refresh_tabs()
+            self.notify("Returned to single-pane view")
+            return
+        self.split = True
+        self.split_vertical = want_vertical
+        self.splitter.setOrientation(Qt.Orientation.Vertical if self.split_vertical else Qt.Orientation.Horizontal)
+        self._apply_view()
+        self.splitter.setSizes([450, 370] if self.split_vertical else [700, 600])
+        self.refresh_tabs()
+        self.notify(
+            "Split layout: Top / Bottom (Session above Worksheet)"
+            if self.split_vertical
+            else "Split layout: Left / Right (Session beside Worksheet)"
+        )
 
     def toggle_split(self):
         self.split = not self.split
+        if self.split:
+            self.splitter.setOrientation(Qt.Orientation.Vertical if self.split_vertical else Qt.Orientation.Horizontal)
         self._apply_view()
+        if self.split:
+            self.splitter.setSizes([450, 370] if self.split_vertical else [700, 600])
         self.refresh_tabs()
 
+    def toggle_split_orientation(self):
+        target = "horizontal" if (self.split and self.split_vertical) else ("vertical" if self.split else ("horizontal" if self.split_vertical else "vertical"))
+        self.set_split_mode(target)
+
     def toggle_nav(self):
-        self.nav.setVisible(not self.nav.isVisible())
-        self.nav_act.setChecked(self.nav.isVisible())
+        vis = not self.nav.isVisible()
+        self.nav.setVisible(vis)
+        self.nav_act.setChecked(vis)
+        self.tb_nav.setChecked(vis)
+        self.notify("Project navigator shown" if vis else "Project navigator hidden (press Ctrl+B or click sidebar icon to reopen)")
+
+    def toggle_nav_columns(self):
+        self.show_nav_columns = not self.show_nav_columns
+        self.nav_cols_act.setChecked(self.show_nav_columns)
+        self.refresh_nav()
+        self.notify("Worksheet columns shown in navigator" if self.show_nav_columns else "Worksheet columns hidden in navigator")
 
     def _apply_view(self):
-        self.split_act.setChecked(self.split)
+        is_v = self.split and self.split_vertical
+        is_h = self.split and not self.split_vertical
+        self.split_v_act.setChecked(is_v)
+        self.split_h_act.setChecked(is_h)
+        self.tb_split_v.setChecked(is_v)
+        self.tb_split_h.setChecked(is_h)
         if self.split:
+            self.splitter.setOrientation(Qt.Orientation.Vertical if self.split_vertical else Qt.Orientation.Horizontal)
             self.session.show()
             self.sheet_panel.show()
         else:
@@ -384,6 +545,7 @@ class MainWindow(QMainWindow):
             b.setObjectName("pill")
             b.setCheckable(True)
             b.setChecked(checked)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.clicked.connect(lambda _=False: fn())
             self.tabs_row.addWidget(b)
             return b
@@ -393,12 +555,16 @@ class MainWindow(QMainWindow):
         sep.setObjectName("muted")
         self.tabs_row.addWidget(sep)
         for i, ws in enumerate(self.project.sheets):
-            b = pill(f"▦  {ws.name}", (self.view == "sheet" or self.split) and i == self.sheet, lambda i=i: self.set_view("sheet", i))
+            b = pill(
+                f"▦  {ws.name}",
+                (self.view == "sheet" or self.split) and i == self.sheet,
+                lambda i=i: self.set_view("sheet", i),
+            )
             b.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             b.customContextMenuRequested.connect(lambda pos, i=i, b=b: self._sheet_menu(i, b.mapToGlobal(pos)))
         plus = QPushButton("+")
         plus.setObjectName("flat")
-        plus.setToolTip("New worksheet")
+        plus.setToolTip("New worksheet (Ctrl+N)")
         plus.clicked.connect(self.new_sheet)
         self.tabs_row.addWidget(plus)
         self.tabs_row.addStretch(1)
@@ -412,11 +578,11 @@ class MainWindow(QMainWindow):
         m.exec(gpos)
 
     def refresh_nav(self):
-        pal = self.pal
         w = QWidget()
+        w.setObjectName("navScrollContent")
         v = QVBoxLayout(w)
         v.setContentsMargins(0, 0, 4, 0)
-        v.setSpacing(1)
+        v.setSpacing(2)
 
         def section(t):
             l = QLabel(t)
@@ -424,13 +590,16 @@ class MainWindow(QMainWindow):
             l.setContentsMargins(4, 10, 0, 3)
             v.addWidget(l)
 
-        def navbtn(text, fn, selected=False, tip=None, right=None):
+        def navbtn(text, fn, selected=False, muted_style=False, tip=None, right=None):
             b = QPushButton(text)
             b.setObjectName("flat")
             if selected:
-                b.setStyleSheet(f"background: {pal.accent_soft}; border-radius: 6px;")
+                b.setProperty("selected", "true")
+            if muted_style:
+                b.setProperty("muted", "true")
             if tip:
                 b.setToolTip(tip)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.clicked.connect(lambda _=False: fn())
             if right is not None:
                 row = QHBoxLayout()
@@ -438,7 +607,6 @@ class MainWindow(QMainWindow):
                 row.addWidget(b, 1)
                 rl = QLabel(right)
                 rl.setObjectName("muted")
-                rl.setStyleSheet("font-size: 11px;")
                 row.addWidget(rl)
                 v.addLayout(row)
             else:
@@ -447,33 +615,53 @@ class MainWindow(QMainWindow):
 
         section("WORKSHEETS")
         for i, ws in enumerate(self.project.sheets):
-            b = navbtn(ws.name, lambda i=i: self.set_view("sheet", i), i == self.sheet, right=f"{ws.used_rows()}×{len(ws.cols)}")
+            b = navbtn(
+                ws.name,
+                lambda i=i: self.set_view("sheet", i),
+                selected=(i == self.sheet),
+                right=f"{ws.used_rows()}×{len(ws.cols)}",
+            )
             b.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             b.customContextMenuRequested.connect(lambda pos, i=i, b=b: self._sheet_menu(i, b.mapToGlobal(pos)))
-        nb = navbtn("+  New worksheet", self.new_sheet)
-        nb.setStyleSheet(f"color: {pal.muted};")
+        navbtn("+  New worksheet", self.new_sheet, muted_style=True)
 
-        ws = self.ws()
-        section(f"COLUMNS · {ws.name.upper()}")
-        for i, c in enumerate(ws.cols):
-            n = c.used_len()
-            tag = "123" if c.numeric else "abc"
-            tip = None
-            if c.numeric and n:
-                x = ws.nums(i)
-                if x:
-                    tip = (f"N = {len(x)}\nMean = {fmt_num(S.mean(x))}\nStDev = {fmt_num(S.sd(x))}\n"
-                           f"Min = {fmt_num(min(x))}   Max = {fmt_num(max(x))}")
-            navbtn(f"{tag}   {c.name}", lambda i=i: self._goto_column(i), tip=tip, right=str(n))
+        if self.show_nav_columns:
+            ws = self.ws()
+            hdr = QHBoxLayout()
+            hdr.setContentsMargins(4, 10, 0, 3)
+            cl = QLabel(f"COLUMNS · {ws.name.upper()}")
+            cl.setObjectName("section")
+            hdr.addWidget(cl, 1)
+            hb = QPushButton("Hide")
+            hb.setObjectName("flat")
+            hb.setProperty("muted", "true")
+            hb.setCursor(Qt.CursorShape.PointingHandCursor)
+            hb.clicked.connect(self.toggle_nav_columns)
+            hdr.addWidget(hb)
+            v.addLayout(hdr)
+            for i, c in enumerate(ws.cols):
+                n = c.used_len()
+                tag = f"C{i + 1}" if c.numeric else f"C{i + 1}-T"
+                tip = None
+                if c.numeric and n:
+                    x = ws.nums(i)
+                    if x:
+                        tip = (
+                            f"N = {len(x)}  (Missing = {n - len(x)})\n"
+                            f"Mean = {fmt_num(S.mean(x))}\n"
+                            f"StDev = {fmt_num(S.sd(x)) if len(x) > 1 else '*'}\n"
+                            f"Min = {fmt_num(min(x))}   Max = {fmt_num(max(x))}"
+                        )
+                navbtn(f"{tag}   {c.name}", lambda i=i: self._goto_column(i), tip=tip, right=str(n))
 
         section("SESSION OUTPUT")
         entries = self.session.entries
         if not entries:
-            l = QLabel("No results yet")
-            l.setStyleSheet(f"color: {pal.muted}; font-style: italic; padding-left: 6px;")
+            l = QLabel("  No results yet")
+            l.setObjectName("muted")
             v.addWidget(l)
         for i in range(len(entries) - 1, max(len(entries) - 41, -1), -1):
-            navbtn(f"{i + 1}  {entries[i].title}", lambda i=i: (self.set_view("session"), self.session.scroll_to(i)))
+            navbtn(f"#{i + 1}  {entries[i].title}", lambda i=i: (self.set_view("session"), self.session.scroll_to(i)))
         v.addStretch(1)
         discard(self.nav_scroll.takeWidget())
         self.nav_scroll.setWidget(w)
@@ -483,7 +671,27 @@ class MainWindow(QMainWindow):
             self.set_view("sheet")
         self.grid.selectColumn(i)
 
-    # ================================================================================== status
+    # ================================================================================== cellbar & status
+    def _commit_cellbar(self):
+        cur = self.grid.currentIndex()
+        if not cur.isValid() or not self.ws().cols:
+            return
+        txt = self.cell_val.text()
+        if txt.startswith("=") and len(txt) > 1:
+            col_idx = cur.column()
+            try:
+                vals = calc.eval_column(txt[1:], self.ws())
+            except calc.CalcError as e:
+                self.notify(f"Formula error: {e}")
+                return
+            self.push_history()
+            self.ws().set_column(self.ws().cols[col_idx].name, True, vals)
+            self.sheet_changed()
+            self.notify(f"Computed formula into {self.ws().cols[col_idx].name}")
+            return
+        self.grid.model_.setData(cur, txt)
+        self.grid.setFocus()
+
     def _sel_stats(self, s):
         self.sel_stats = s
         self._update_status()
@@ -496,8 +704,9 @@ class MainWindow(QMainWindow):
 
     def _update_cellbar(self):
         a, v = self.grid.address()
-        self.cell_addr.setText(a)
-        self.cell_val.setText(v if v else "empty")
+        self.cell_addr.setText(a or "No selection")
+        if not self.cell_val.hasFocus():
+            self.cell_val.setText(v)
 
     def _update_status(self):
         self.status_label.setText(self.status_text)
@@ -518,12 +727,24 @@ class MainWindow(QMainWindow):
     # ================================================================================== commands
     def all_commands(self):
         out = []
-        for g, kinds in (("Basic Statistics", A.BASIC), ("Regression", A.REGR), ("ANOVA", A.ANOVA), ("Nonparametrics", A.NONPAR),
-                         ("Time Series", A.TSERIES), ("Graph", A.GRAPHS), ("Control Charts", A.CONTROL), ("Quality Tools", A.QUALITY)):
+        groups = (
+            ("Basic Statistics", A.BASIC),
+            ("Regression", A.REGR),
+            ("ANOVA", A.ANOVA),
+            ("DOE (Factorial)", A.DOE),
+            ("Multivariate", A.MULTIVAR),
+            ("Reliability / Survival", A.RELIAB),
+            ("Nonparametrics", A.NONPAR),
+            ("Time Series", A.TSERIES),
+            ("Graph", A.GRAPHS),
+            ("Control Charts", A.CONTROL),
+            ("Quality Tools & MSA", A.QUALITY),
+        )
+        for g, kinds in groups:
             out += [(k.title, g, k.value) for k in kinds]
         out.append((Kind.SampleSize.title, "Power & Sample Size", Kind.SampleSize.value))
         out.append((Kind.ColumnStats.title, "Calc", Kind.ColumnStats.value))
-        out += [(TOOLS[t][0], "Calc / Data", f"tool:{t}") for t in TOOL_ORDER]
+        out += [(TOOLS[t][0], "Calc / Data / DOE", f"tool:{t}") for t in TOOL_ORDER]
         out += [(n, "Action", c) for n, c in ACTIONS]
         return out
 
@@ -531,10 +752,28 @@ class MainWindow(QMainWindow):
         if cid.startswith("tool:"):
             self.open_tool(cid[5:])
         elif cid.startswith("act:"):
-            {"sample": self.load_sample, "import": self.import_csv, "export_csv": self.export_csv,
-             "export_session": self.export_session, "open": self.open_project, "save": lambda: self.save_project(False),
-             "new_sheet": self.new_sheet, "theme": self.toggle_theme, "split": self.toggle_split, "undo": self.undo,
-             "redo": self.redo, "clear": self.clear_session, "shortcuts": self.show_shortcuts}[cid[4:]]()
+            {
+                "sample": self.load_sample,
+                "import": self.import_csv,
+                "export_csv": self.export_csv,
+                "export_xlsx": self.export_excel,
+                "export_html": self.export_html_session,
+                "export_session": self.export_session,
+                "open": self.open_project,
+                "save": lambda: self.save_project(False),
+                "new_sheet": self.new_sheet,
+                "repeat": self.repeat_last_dialog,
+                "theme": self.toggle_theme,
+                "split": self.toggle_split,
+                "split_v": lambda: self.set_split_mode("vertical"),
+                "split_h": lambda: self.set_split_mode("horizontal"),
+                "split_orient": self.toggle_split_orientation,
+                "nav": self.toggle_nav,
+                "undo": self.undo,
+                "redo": self.redo,
+                "clear": self.clear_session,
+                "shortcuts": self.show_shortcuts,
+            }[cid[4:]]()
         else:
             self.open_analysis(Kind(cid))
 
@@ -549,8 +788,19 @@ class MainWindow(QMainWindow):
         else:
             self.execute(f"act:{c}")
 
+    def repeat_last_dialog(self):
+        if self.last_command is None:
+            self.notify("No previous dialog to repeat in this session yet")
+            return
+        ctype, key = self.last_command
+        if ctype == "analysis":
+            self.open_analysis(key)
+        else:
+            self.open_tool(key)
+
     # ================================================================================== analyses & tools
     def open_analysis(self, kind: Kind):
+        self.last_command = ("analysis", kind)
         params = self.saved.get(kind, Params.new(kind)).clone()
         dlg = AnalysisDialog(self, kind, params, self.ws(), self.pal)
         dlg.run_requested.connect(lambda k, p: self._run_analysis(dlg, k, p))
@@ -563,7 +813,7 @@ class MainWindow(QMainWindow):
         except AnalysisError as e:
             dlg.set_error(str(e))
             return
-        except Exception:  # numerical failure on odd data: keep the app alive, tell the user
+        except Exception:
             traceback.print_exc()
             dlg.set_error("The calculation failed on this data (for example, constant or too few values). Check your selection.")
             return
@@ -573,6 +823,7 @@ class MainWindow(QMainWindow):
         self.notify(f"{kind.title} complete")
 
     def open_tool(self, key):
+        self.last_command = ("tool", key)
         ToolDialog(self, key).exec()
 
     def run_demo(self):
@@ -582,7 +833,7 @@ class MainWindow(QMainWindow):
         p = Params.new(Kind.Descriptive); p.a = [col("Diameter"), col("Weight")]; p.c = col("Machine"); jobs.append((Kind.Descriptive, p))
         p = Params.new(Kind.OneWayAnova); p.a = [col("Diameter")]; p.c = col("Machine"); jobs.append((Kind.OneWayAnova, p))
         p = Params.new(Kind.Regression); p.a = [col("Weight")]; p.b = [col("Hours")]; jobs.append((Kind.Regression, p))
-        p = Params.new(Kind.Capability); p.a = [col("Diameter")]; p.lsl = "9.6"; p.usl = "10.4"; p.subgroup = 5; jobs.append((Kind.Capability, p))
+        p = Params.new(Kind.CapabilitySixpack); p.a = [col("Diameter")]; p.lsl = "9.6"; p.usl = "10.4"; p.subgroup = 5; jobs.append((Kind.CapabilitySixpack, p))
         for k, p in jobs:
             self.add_output(k.title, A.run(k, ws, p))
         self.session.verticalScrollBar().setValue(0)
@@ -632,7 +883,7 @@ class MainWindow(QMainWindow):
         self.project.sheets.extend(sample_data())
         self.sheet = first_new
         self.refresh_all()
-        self.notify("Loaded sample data: Manufacturing, Defects and Blood Pressure worksheets")
+        self.notify("Loaded sample data: Manufacturing, Defects, Blood Pressure, and Gage R&R (MSA)")
 
     def undo(self):
         if self.hist.undo:
@@ -655,12 +906,20 @@ class MainWindow(QMainWindow):
 
     # ================================================================================== files
     def import_csv(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Import data", "", "Data files (*.csv *.tsv *.txt);;All files (*)")
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Import data",
+            "",
+            "Data & Excel files (*.csv *.tsv *.txt *.xlsx);;CSV / TSV (*.csv *.tsv *.txt);;Excel Workbook (*.xlsx);;All files (*)",
+        )
         if not path:
             return
         try:
-            text = Path(path).read_text(encoding="utf-8-sig")
-            ws = parse_delimited(text, Path(path).stem, sniff_delimiter(text, path))
+            if path.lower().endswith(".xlsx"):
+                new_sheets = parse_excel(path)
+            else:
+                text = Path(path).read_text(encoding="utf-8-sig")
+                new_sheets = [parse_delimited(text, Path(path).stem, sniff_delimiter(text, path))]
         except Exception as e:
             self.notify(f"Import failed: {e}")
             QMessageBox.warning(self, "Import failed", str(e))
@@ -668,11 +927,12 @@ class MainWindow(QMainWindow):
         self.push_history()
         if len(self.project.sheets) == 1 and self.project.sheets[0].used_rows() == 0:
             self.project.sheets.clear()
-        self.project.sheets.append(ws)
-        self.sheet = len(self.project.sheets) - 1
+        first_idx = len(self.project.sheets)
+        self.project.sheets.extend(new_sheets)
+        self.sheet = first_idx
         self.view = "sheet"
         self.refresh_all()
-        self.notify(f"Imported {ws.used_rows()} rows × {len(ws.cols)} columns from {Path(path).name}")
+        self.notify(f"Imported {len(new_sheets)} worksheet(s) from {Path(path).name}")
 
     def export_csv(self):
         path, _ = QFileDialog.getSaveFileName(self, "Export worksheet", f"{self.ws().name}.csv", "CSV (*.csv)")
@@ -682,6 +942,28 @@ class MainWindow(QMainWindow):
                 self.notify(f"Exported {path}")
             except OSError as e:
                 self.notify(f"Export failed: {e}")
+
+    def export_excel(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Export worksheet as Excel", f"{self.ws().name}.xlsx", "Excel Workbook (*.xlsx)")
+        if path:
+            try:
+                to_excel(self.ws(), path)
+                self.notify(f"Exported Excel workbook {path}")
+            except Exception as e:
+                self.notify(f"Excel export failed: {e}")
+
+    def export_html_session(self):
+        if not self.session.entries:
+            self.notify("No session output to export yet")
+            return
+        path, _ = QFileDialog.getSaveFileName(self, "Export session HTML report", "session_report.html", "HTML Report (*.html)")
+        if path:
+            try:
+                html_doc = plotting.entries_to_html(self.session.entries, self.pal)
+                Path(path).write_text(html_doc, encoding="utf-8")
+                self.notify(f"Exported HTML report with SVG graphs to {path}")
+            except Exception as e:
+                self.notify(f"HTML export failed: {e}")
 
     def export_session(self):
         path, _ = QFileDialog.getSaveFileName(self, "Export session", "session.txt", "Text (*.txt)")
@@ -735,7 +1017,8 @@ class MainWindow(QMainWindow):
         d.setWindowTitle("Keyboard shortcuts")
         g = QGridLayout(d)
         g.setContentsMargins(20, 18, 20, 18)
-        g.setHorizontalSpacing(30)
+        g.setHorizontalSpacing(28)
+        g.setVerticalSpacing(6)
         for i, (k, desc) in enumerate(SHORTCUTS):
             kl = QLabel(k)
             kl.setObjectName("accent")
@@ -748,13 +1031,19 @@ class MainWindow(QMainWindow):
         d.setWindowTitle("About OpenTab")
         v = QVBoxLayout(d)
         v.setContentsMargins(30, 24, 30, 24)
-        for w in (self._logo(80), QLabel("OpenTab"), QLabel(f"Version {__version__}"),
-                  QLabel("An open-source statistical analysis workbench written in Python (PyQt6, NumPy, SciPy, Matplotlib)."),
-                  QLabel("Descriptive statistics · hypothesis tests · regression · ANOVA\nnon-parametrics · control charts · capability · graphs")):
+        title = QLabel("OpenTab")
+        title.setObjectName("heroTitle")
+        ver = QLabel(f"Version {__version__}")
+        ver.setObjectName("muted")
+        for w in (
+            self._logo(80),
+            title,
+            ver,
+            QLabel("An open-source Minitab-style statistical engineering workbench written in Python (PyQt6, NumPy, Matplotlib)."),
+            QLabel("Descriptive · Hypothesis Tests · Regression · ANOVA · 2^k DOE · PCA · Weibull Reliability\nShewhart & Nelson SPC · Capability Sixpack · Gage R&R (MSA) · Customizable Graphs"),
+        ):
             w.setAlignment(Qt.AlignmentFlag.AlignCenter)
             v.addWidget(w)
-        v.itemAt(1).widget().setStyleSheet("font-size: 24px; font-weight: 700;")
-        v.itemAt(2).widget().setObjectName("muted")
         d.exec()
 
     def _logo(self, size):

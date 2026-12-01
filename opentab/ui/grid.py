@@ -1,12 +1,22 @@
-"""Spreadsheet widget: type to edit, Enter/Tab/arrows, copy / cut / paste (TSV), column & row menus."""
+"""Spreadsheet widget: type to edit, Minitab '*' missing cells, Enter/Tab/arrows, TSV copy/paste, column & row menus."""
 from __future__ import annotations
 
-from PyQt6.QtCore import QAbstractTableModel, QEvent, QItemSelectionModel, QModelIndex, Qt, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QGuiApplication, QKeySequence
-from PyQt6.QtWidgets import (QAbstractItemDelegate, QAbstractItemView, QHeaderView, QInputDialog, QMenu,
-                             QMessageBox, QStyledItemDelegate, QTableView)
+from PyQt6.QtCore import QAbstractTableModel, QEvent, QModelIndex, Qt, pyqtSignal
+from PyQt6.QtGui import QBrush, QColor, QFont, QGuiApplication, QKeySequence
+from PyQt6.QtWidgets import (
+    QAbstractItemDelegate,
+    QAbstractItemView,
+    QHeaderView,
+    QInputDialog,
+    QMenu,
+    QMessageBox,
+    QStyledItemDelegate,
+    QTableView,
+)
 
-from ..data import Worksheet, fmt_num, parse_number
+from .. import output as O
+from .. import stats as S
+from ..data import Worksheet, fmt_num
 
 
 class WorksheetModel(QAbstractTableModel):
@@ -14,7 +24,7 @@ class WorksheetModel(QAbstractTableModel):
 
     def __init__(self, app):
         super().__init__()
-        self.app = app  # MainWindow: provides .ws(), .push_history(), .palette
+        self.app = app  # MainWindow: provides .ws(), .push_history(), .pal
         self.ws: Worksheet | None = None
 
     def set_sheet(self, ws: Worksheet) -> None:
@@ -36,8 +46,22 @@ class WorksheetModel(QAbstractTableModel):
         if not index.isValid() or self.ws is None:
             return None
         col = self.ws.cols[index.column()]
-        if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole):
-            return col.display(index.row())
+        r = index.row()
+        if role == Qt.ItemDataRole.EditRole:
+            return col.display(r)
+        if role == Qt.ItemDataRole.DisplayRole:
+            val = col.display(r)
+            if val == "" and col.numeric and r < col.used_len():
+                return "*"
+            return val
+        if role == Qt.ItemDataRole.ForegroundRole:
+            if col.numeric and col.display(r) == "" and r < col.used_len():
+                return QBrush(QColor(self.app.pal.muted))
+        if role == Qt.ItemDataRole.FontRole:
+            if col.numeric and col.display(r) == "" and r < col.used_len():
+                f = QFont()
+                f.setItalic(True)
+                return f
         if role == Qt.ItemDataRole.TextAlignmentRole:
             return int((Qt.AlignmentFlag.AlignRight if col.numeric else Qt.AlignmentFlag.AlignLeft) | Qt.AlignmentFlag.AlignVCenter)
         return None
@@ -58,7 +82,13 @@ class WorksheetModel(QAbstractTableModel):
                 return QBrush(QColor(pal.text if self.ws.cols[section].numeric else pal.warn))
         if role == Qt.ItemDataRole.ToolTipRole and orientation == Qt.Orientation.Horizontal and section < len(self.ws.cols):
             c = self.ws.cols[section]
-            return f"{c.name} — {'numeric' if c.numeric else 'text'}\nDouble-click to rename · right-click for options"
+            n = c.used_len()
+            extra = ""
+            if c.numeric and n:
+                x = self.ws.nums(section)
+                if x:
+                    extra = f"\nN = {len(x)}  ·  Missing = {n - len(x)}\nMean = {fmt_num(S.mean(x))}  ·  StDev = {fmt_num(S.sd(x))}"
+            return f"C{section + 1}{'' if c.numeric else '-T'}  {c.name} — {'numeric' if c.numeric else 'text'}{extra}\nDouble-click to rename · right-click for options"
         return None
 
     def flags(self, index):
@@ -68,26 +98,25 @@ class WorksheetModel(QAbstractTableModel):
         if role != Qt.ItemDataRole.EditRole or not index.isValid():
             return False
         col = self.ws.cols[index.column()]
-        if col.display(index.row()) == str(value):
+        sval = str(value)
+        if col.display(index.row()) == sval or (col.numeric and col.is_blank(index.row()) and sval.strip() in ("", "*")):
             return False
         self.app.push_history()
         was_numeric = col.numeric
-        col.set_str(index.row(), str(value))
+        col.set_str(index.row(), sval)
         if index.row() >= self.ws.rows - 2:
             self.beginInsertRows(QModelIndex(), self.ws.rows, self.ws.rows + 19)
             self.ws.ensure_rows(self.ws.rows + 20)
             self.endInsertRows()
         if was_numeric != col.numeric:
             self.headerDataChanged.emit(Qt.Orientation.Horizontal, index.column(), index.column())
-            self.dataChanged.emit(self.index(0, index.column()), self.index(self.ws.rows - 1, index.column()))
-        else:
-            self.dataChanged.emit(index, index)
+        self.dataChanged.emit(self.index(0, index.column()), self.index(self.ws.rows - 1, index.column()))
         self.edited.emit()
         return True
 
 
 class CellDelegate(QStyledItemDelegate):
-    """Enter commits and moves down, like a spreadsheet."""
+    """Enter commits and moves down, Tab commits and moves right, like Minitab / Excel."""
 
     def __init__(self, view):
         super().__init__(view)
@@ -115,18 +144,21 @@ class Grid(QTableView):
         self.model_.edited.connect(self.changed)
         self.setItemDelegate(CellDelegate(self))
         self.setAlternatingRowColors(True)
-        self.setEditTriggers(QAbstractItemView.EditTrigger.AnyKeyPressed | QAbstractItemView.EditTrigger.DoubleClicked
-                             | QAbstractItemView.EditTrigger.EditKeyPressed)
+        self.setEditTriggers(
+            QAbstractItemView.EditTrigger.AnyKeyPressed
+            | QAbstractItemView.EditTrigger.DoubleClicked
+            | QAbstractItemView.EditTrigger.EditKeyPressed
+        )
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         hh = self.horizontalHeader()
-        hh.setDefaultSectionSize(110)
-        hh.setMinimumHeight(42)
+        hh.setDefaultSectionSize(112)
+        hh.setMinimumHeight(44)
         hh.setSectionsClickable(True)
         hh.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         hh.customContextMenuRequested.connect(self._col_menu)
         hh.sectionDoubleClicked.connect(self.rename_column)
         vh = self.verticalHeader()
-        vh.setDefaultSectionSize(24)
+        vh.setDefaultSectionSize(25)
         vh.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         vh.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         vh.customContextMenuRequested.connect(self._row_menu)
@@ -134,8 +166,26 @@ class Grid(QTableView):
 
     # ------------------------------------------------------------------ plumbing
     def set_sheet(self, ws):
+        for c in range(self.model_.columnCount()):
+            self.setColumnHidden(c, False)
         self.model_.set_sheet(ws)
         self._emit_stats()
+
+    def hidden_column_count(self) -> int:
+        return sum(1 for i in range(len(self.ws.cols)) if self.isColumnHidden(i))
+
+    def hide_column(self, c: int):
+        visible = [i for i in range(len(self.ws.cols)) if not self.isColumnHidden(i)]
+        if len(visible) <= 1 and c in visible:
+            self.app.notify("At least one column must remain visible")
+            return
+        self.setColumnHidden(c, True)
+        self.app.notify(f"Hidden column {self.ws.cols[c].name} (right-click any header to show hidden columns)")
+
+    def show_all_columns(self):
+        for i in range(len(self.ws.cols)):
+            self.setColumnHidden(i, False)
+        self.app.notify("All hidden columns restored")
 
     @property
     def ws(self) -> Worksheet:
@@ -144,8 +194,10 @@ class Grid(QTableView):
     def refresh(self):
         cur = self.currentIndex()
         self.model_.refresh()
-        if cur.isValid():
-            self.setCurrentIndex(self.model_.index(min(cur.row(), self.ws.rows - 1), min(cur.column(), max(len(self.ws.cols) - 1, 0))))
+        if cur.isValid() and self.ws.cols:
+            self.setCurrentIndex(
+                self.model_.index(min(cur.row(), self.ws.rows - 1), min(cur.column(), max(len(self.ws.cols) - 1, 0)))
+            )
         self.changed.emit()
 
     def _mutate(self, fn):
@@ -184,8 +236,10 @@ class Grid(QTableView):
         cur = self.currentIndex()
         if not cur.isValid() or self.ws is None or not self.ws.cols:
             return "", ""
-        c = self.ws.cols[cur.column()]
-        return f"{c.name} · row {cur.row() + 1}", c.display(cur.row())
+        col_idx = cur.column()
+        c = self.ws.cols[col_idx]
+        tag = f"C{col_idx + 1}{'' if c.numeric else '-T'}"
+        return f"{tag} {c.name} · Row {cur.row() + 1}", c.display(cur.row())
 
     # ------------------------------------------------------------------ keyboard
     def keyPressEvent(self, ev):
@@ -226,7 +280,25 @@ class Grid(QTableView):
         def go():
             for rr, cc in sel:
                 self.ws.cols[cc].clear(rr)
+
         self._mutate(go)
+
+    def fill_down_selection(self):
+        r = self.selected_rect()
+        if not r:
+            return
+        r0, c0, r1, c1 = r
+        if r1 <= r0:
+            return
+
+        def go():
+            for cc in range(c0, c1 + 1):
+                top = self.ws.cols[cc].display(r0)
+                for rr in range(r0 + 1, r1 + 1):
+                    self.ws.cols[cc].set_str(rr, top)
+
+        self._mutate(go)
+        self.app.notify(f"Filled down {r1 - r0} row(s)")
 
     def paste(self):
         text = QGuiApplication.clipboard().text()
@@ -245,6 +317,7 @@ class Grid(QTableView):
             for i, row in enumerate(rows):
                 for j, v in enumerate(row):
                     ws.cols[c0 + j].set_str(r0 + i, v)
+
         self._mutate(go)
         self.app.notify(f"Pasted {len(rows)} × {max(len(r) for r in rows)} cells")
 
@@ -263,32 +336,60 @@ class Grid(QTableView):
                 return
             self._mutate(lambda: setattr(self.ws.cols[c], "name", name))
 
+    def _quick_col_summary(self, c: int):
+        col = self.ws.cols[c]
+        if col.numeric:
+            x = self.ws.nums(c)
+            if not x:
+                self.app.notify(f"Column “{col.name}” has no numeric observations.")
+                return
+            n_miss = max(0, self.ws.used_rows() - len(x))
+            q1, med, q3 = S.quartiles(x)
+            items = [
+                ("N", str(len(x))), ("N*", str(n_miss)), ("Mean", fmt_num(S.mean(x))),
+                ("StDev", fmt_num(S.sd(x)) if len(x) > 1 else "*"),
+                ("Min", fmt_num(min(x))), ("Q1", fmt_num(q1)), ("Median", fmt_num(med)),
+                ("Q3", fmt_num(q3)), ("Max", fmt_num(max(x))),
+            ]
+            self.app.add_output(f"Quick Summary: {col.name}", [O.Stats(items)])
+        else:
+            cats = [v for v in self.ws.cats(c) if v is not None]
+            uniq = sorted(set(cats))
+            rows = [[u, str(cats.count(u)), f"{100.0 * cats.count(u) / max(len(cats), 1):.1f}%"] for u in uniq]
+            self.app.add_output(f"Tally: {col.name}", [O.table([col.name, "Count", "Percent"], rows)])
+
     def _col_menu(self, pos):
         c = self.horizontalHeader().logicalIndexAt(pos)
         m = QMenu(self)
         if 0 <= c < len(self.ws.cols):
             col = self.ws.cols[c]
-            m.addAction("Rename…", lambda: self.rename_column(c))
+            m.addAction("Rename column…", lambda: self.rename_column(c))
+            m.addAction("Quick column summary → Session", lambda: self._quick_col_summary(c))
             m.addSeparator()
-            m.addAction("Sort ascending", lambda: self._mutate(lambda: self.ws.sort_by(c, False)))
-            m.addAction("Sort descending", lambda: self._mutate(lambda: self.ws.sort_by(c, True)))
+            m.addAction("Sort worksheet ascending", lambda: self._mutate(lambda: self.ws.sort_by(c, False)))
+            m.addAction("Sort worksheet descending", lambda: self._mutate(lambda: self.ws.sort_by(c, True)))
             m.addSeparator()
             if col.numeric:
-                m.addAction("Convert to text", lambda: self._mutate(col.to_text))
+                m.addAction("Convert to text (C-T)", lambda: self._mutate(col.to_text))
             else:
                 m.addAction("Convert to numeric", lambda: self._convert_numeric(c))
-            m.addAction("Insert column", lambda: self._mutate(lambda: self.ws.insert_col(c)))
+            m.addAction("Insert column before", lambda: self._mutate(lambda: self.ws.insert_col(c)))
+            m.addAction("Insert column after", lambda: self._mutate(lambda: self.ws.insert_col(c + 1)))
+            m.addAction("Hide column", lambda: self.hide_column(c))
             m.addAction("Clear column", lambda: self._mutate(lambda: [col.clear(r) for r in range(len(col.values))]))
             m.addAction("Delete column", lambda: self._mutate(lambda: self.ws.delete_col(c)))
             m.addSeparator()
-        m.addAction("Add column", lambda: self._mutate(self.ws.add_col))
+        n_hid = self.hidden_column_count()
+        if n_hid:
+            m.addAction(f"Show all hidden columns ({n_hid})", self.show_all_columns)
+        m.addAction("Add column at end", lambda: self._mutate(self.ws.add_col))
         m.exec(self.horizontalHeader().mapToGlobal(pos))
 
     def _convert_numeric(self, c):
         bad = []
         self._mutate(lambda: bad.append(self.ws.cols[c].to_numeric()))
         if bad and bad[0]:
-            self.app.notify(f"Converted to numeric — {bad[0]} cell(s) could not be parsed and are now missing")
+            self.app.notify(f"Converted to numeric — {bad[0]} cell(s) could not be parsed and are now missing (*)")
 
     def _row_menu(self, pos):
         r = self.verticalHeader().logicalIndexAt(pos)
@@ -296,5 +397,7 @@ class Grid(QTableView):
             return
         m = QMenu(self)
         m.addAction("Insert row above", lambda: self._mutate(lambda: self.ws.insert_row(r)))
+        m.addAction("Insert 5 rows above", lambda: self._mutate(lambda: [self.ws.insert_row(r) for _ in range(5)]))
+        m.addSeparator()
         m.addAction("Delete row", lambda: self._mutate(lambda: self.ws.delete_row(r)))
         m.exec(self.verticalHeader().mapToGlobal(pos))

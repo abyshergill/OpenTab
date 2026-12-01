@@ -14,8 +14,10 @@ D2 = [1.128, 1.693, 2.059, 2.326, 2.534, 2.704, 2.847, 2.970, 3.078, 3.173, 3.25
 D3 = [0.853, 0.888, 0.880, 0.864, 0.848, 0.833, 0.820, 0.808, 0.797, 0.787, 0.778, 0.770, 0.763, 0.756, 0.750, 0.744,
       0.739, 0.734, 0.729, 0.724, 0.720, 0.716, 0.712, 0.708]
 
-TEST_NOTE = ("Test 1: point beyond 3σ.  Test 2: 9 points in a row on one side of the center line.  "
-             "Test 3: 6 points in a row steadily increasing or decreasing.  Test 5: 2 of 3 points beyond 2σ on the same side.")
+TEST_NOTE = (
+    "Minitab Special-Cause Tests — 1: >3σ; 2: 9 same side; 3: 6 trending; 4: 14 alternating; "
+    "5: 2/3 >2σ; 6: 4/5 >1σ; 7: 15 within 1σ; 8: 8 >1σ either side."
+)
 
 
 def d2(n): return D2[min(max(n, 2), 25) - 2]
@@ -24,37 +26,72 @@ def c4(n): return math.sqrt(2.0 / (n - 1.0)) * math.exp(S.ln_gamma(n / 2.0) - S.
 
 
 def special_causes(x, cl, sigma, tests):
-    """Western-Electric style tests. Returns per-point lists of failed test numbers."""
+    """All 8 Minitab / Nelson special-cause tests. Returns per-point lists of failed test numbers."""
     n = len(x)
     flags = [[] for _ in range(n)]
+    if not (sigma > 0):
+        return flags
     for t in tests:
-        if t == 1:
+        if t == 1:  # 1 point > 3 sigma
             for i in range(n):
-                if abs(x[i] - cl) > 3 * sigma:
+                if math.isfinite(x[i]) and abs(x[i] - cl) > 3 * sigma:
                     flags[i].append(1)
-        elif t == 2:  # 9 in a row on the same side
+        elif t == 2:  # 9 in a row on same side of CL
             run, side = 0, 0.0
             for i in range(n):
+                if not math.isfinite(x[i]) or x[i] == cl:
+                    run, side = 0, 0.0
+                    continue
                 sg = math.copysign(1.0, x[i] - cl)
-                if x[i] != cl and sg == side:
+                if sg == side:
                     run += 1
                 else:
-                    run = 1 if x[i] != cl else 0
-                    side = sg
+                    run, side = 1, sg
                 if run >= 9:
                     flags[i].append(2)
-        elif t == 3:  # 6 in a row trending
+        elif t == 3:  # 6 points in a row steadily increasing or decreasing
             for i in range(5, n):
                 w = x[i - 5:i + 1]
-                if all(b > a for a, b in zip(w, w[1:])) or all(b < a for a, b in zip(w, w[1:])):
+                if all(math.isfinite(v) for v in w) and (
+                    all(b > a for a, b in zip(w, w[1:])) or all(b < a for a, b in zip(w, w[1:]))
+                ):
                     flags[i].append(3)
-        elif t == 5:  # 2 of 3 beyond 2 sigma, same side
+        elif t == 4:  # 14 points in a row alternating up and down
+            for i in range(13, n):
+                w = x[i - 13:i + 1]
+                if not all(math.isfinite(v) for v in w):
+                    continue
+                diffs = [b - a for a, b in zip(w, w[1:])]
+                if all(d != 0 for d in diffs) and all(a * b < 0 for a, b in zip(diffs, diffs[1:])):
+                    flags[i].append(4)
+        elif t == 5:  # 2 out of 3 > 2 sigma (same side)
             for i in range(2, n):
                 w = x[i - 2:i + 1]
+                if not all(math.isfinite(v) for v in w):
+                    continue
                 up = sum(1 for v in w if v - cl > 2 * sigma)
                 dn = sum(1 for v in w if cl - v > 2 * sigma)
                 if (up >= 2 and x[i] - cl > 2 * sigma) or (dn >= 2 and cl - x[i] > 2 * sigma):
                     flags[i].append(5)
+        elif t == 6:  # 4 out of 5 > 1 sigma (same side)
+            for i in range(4, n):
+                w = x[i - 4:i + 1]
+                if not all(math.isfinite(v) for v in w):
+                    continue
+                up = sum(1 for v in w if v - cl > sigma)
+                dn = sum(1 for v in w if cl - v > sigma)
+                if (up >= 4 and x[i] - cl > sigma) or (dn >= 4 and cl - x[i] > sigma):
+                    flags[i].append(6)
+        elif t == 7:  # 15 in a row within 1 sigma (either side)
+            for i in range(14, n):
+                w = x[i - 14:i + 1]
+                if all(math.isfinite(v) and abs(v - cl) < sigma for v in w):
+                    flags[i].append(7)
+        elif t == 8:  # 8 in a row > 1 sigma from CL (either side)
+            for i in range(7, n):
+                w = x[i - 7:i + 1]
+                if all(math.isfinite(v) and abs(v - cl) > sigma for v in w):
+                    flags[i].append(8)
     return flags
 
 
@@ -144,7 +181,7 @@ def run(kind, ws, p):
         xbar, mrbar = S.mean(x), S.mean(mr)
         sigma = mrbar / 1.128
         ucl, lcl = xbar + 3 * sigma, xbar - 3 * sigma
-        flags = special_causes(x, xbar, sigma, [1, 2, 3, 5])
+        flags = special_causes(x, xbar, sigma, [1, 2, 3, 4, 5, 6, 7, 8] if p.flag2 else [1])
         mr_ucl = mrbar * (1 + 3 * d3(2) / d2(2))
         mflags = [[1] if v > mr_ucl else [] for v in mr]
         out.append(Heading(f"I-MR Chart of {nm}"))
@@ -181,7 +218,7 @@ def run(kind, ws, p):
             w = 3 * math.sqrt(1 - c4(nn) ** 2) / c4(nn)
             lcl_x, ucl_x, disp, dcl = xbb - k * sbar, xbb + k * sbar, sds, sbar
             dl, du, dname = max(sbar * (1 - w), 0.0), sbar * (1 + w), "S"
-        flags = special_causes(means, xbb, sigma_hat / math.sqrt(nn), [1, 2, 3, 5])
+        flags = special_causes(means, xbb, sigma_hat / math.sqrt(nn), [1, 2, 3, 4, 5, 6, 7, 8] if p.flag2 else [1])
         dflags = [[1] if v > du or v < dl else [] for v in disp]
         out.append(Heading(f"Xbar-{dname} Chart of {nm}"))
         out.append(Stats([("Subgroup size", str(nn)), ("Subgroups", str(len(groups))), ("Grand mean", f4(xbb)), ("Xbar UCL", f4(ucl_x)),
@@ -324,6 +361,7 @@ def run(kind, ws, p):
             sp.items.append(TextItem(i + 1.0, cum, f"{100 * cum / tot:.0f}%", MUTED))
         sp.items.append(Line("Cumulative (count)", cum_pts, DANGER, False, 2.5))
         sp.items.append(Points("Cumulative (count)", cum_pts, DANGER, 4.0))
+        sp.pareto_total = tot
         sp.height = 380.0
         out.append(Heading("Pareto Analysis"))
         out.append(table(["Category", "Count", "Percent", "Cumulative %"], rows))

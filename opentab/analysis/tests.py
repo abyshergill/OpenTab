@@ -45,8 +45,11 @@ def run(kind, ws, p):
         for c in p.a:
             nm = ws.col_label(c)
             if p.c is not None:
+                y_opt = ws.num_opt(c)
+                f_cat = ws.cats(p.c)
                 for lvl, v in group_data(ws, c, p.c):
-                    jobs.append((f"{nm} [{ws.col_label(p.c)}={lvl}]", v, None))
+                    n_miss_lvl = sum(1 for yy, ff in zip(y_opt, f_cat) if yy is None and ff == lvl)
+                    jobs.append((f"{nm} [{ws.col_label(p.c)}={lvl}]", v, n_miss_lvl))
             else:
                 v = ws.nums(c)
                 jobs.append((nm, v, used - len(v)))
@@ -201,11 +204,19 @@ def run(kind, ws, p):
         z = (phat - p0) / math.sqrt(p0 * (1 - p0) / n)
         pz = _z_p(z, p.alt)
         sep = math.sqrt(phat * (1 - phat) / n)
-        zc = S.norm_ppf(1 - (1 - c) / 2)
+        if p.alt == "two":
+            zc = S.norm_ppf(1 - (1 - c) / 2)
+            nl, nu = max(phat - zc * sep, 0.0), min(phat + zc * sep, 1.0)
+        elif p.alt == "less":
+            zc = S.norm_ppf(c)
+            nl, nu = 0.0, min(phat + zc * sep, 1.0)
+        else:
+            zc = S.norm_ppf(c)
+            nl, nu = max(phat - zc * sep, 0.0), 1.0
         out.append(Heading("Test and CI for One Proportion"))
         out.append(hypothesis_block(f"p = {f4(p0)}", f"p {alt_sym(p.alt)} {f4(p0)}", alpha))
-        out.append(table(["X", "N", "Sample p", f"{ci_title(p.conf, p.alt)} (exact)", f"{pc}% CI (normal)"],
-                         [[f4(x), f4(n), f4(phat), ci_str(xl, xu), ci_str(max(phat - zc * sep, 0.0), min(phat + zc * sep, 1.0))]]))
+        out.append(table(["X", "N", "Sample p", f"{ci_title(p.conf, p.alt)} (exact)", f"{ci_title(p.conf, p.alt)} (normal)"],
+                         [[f4(x), f4(n), f4(phat), ci_str(xl, xu), ci_str(nl, nu)]]))
         out.append(table(["Method", "Z-Value", "P-Value"], [["Normal approximation", f4(z), fp(pz)], ["Exact", "", fp(pe)]]))
 
     elif kind == K.TwoProp:

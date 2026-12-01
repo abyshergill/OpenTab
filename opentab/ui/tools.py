@@ -1,4 +1,5 @@
-"""Data-manipulation tools: Calculator, Random Data, Patterned Data, Probability Distributions, Sort, Stack, Standardize."""
+"""Minitab Data, Calc & DOE tools: Calculator, Random Data, Patterned Data, Probability Distributions,
+Sort, Stack, Unstack, Transpose, Subset Worksheet, Code/Recode, Standardize, and Create 2^k Factorial Design."""
 from __future__ import annotations
 
 import math
@@ -7,30 +8,65 @@ import time
 import numpy as np
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
-from PyQt6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
-                             QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QRadioButton,
-                             QSpinBox, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (
+    QButtonGroup,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDoubleSpinBox,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QPlainTextEdit,
+    QPushButton,
+    QRadioButton,
+    QScrollArea,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
 
 from .. import calc
 from .. import output as O
 from .. import stats as S
-from ..data import fmt_num
+from ..data import fmt_num, make_factorial_2level, parse_number
 from .common import clear_layout
 
 TOOLS = {
     "Calculator": ("Calculator", "Compute a new column from an expression such as ln(Weight) / Hours^2."),
-    "Random": ("Random Data", "Fill a column with simulated random numbers."),
+    "Random": ("Random Data", "Fill a column with simulated random observations from statistical distributions."),
     "Pattern": ("Patterned Data", "Generate sequences like 1,1,2,2,3,3 for factor levels or time indices."),
-    "ProbDist": ("Probability Distributions", "Density, cumulative probability or inverse probability for common distributions."),
-    "Sort": ("Sort Worksheet", "Reorder rows by the values of a column."),
-    "Stack": ("Stack Columns", "Stack several columns into one, with a column of subscripts."),
+    "ProbDist": ("Probability Distributions", "Density, cumulative probability or inverse quantile for common distributions."),
+    "Sort": ("Sort Worksheet", "Reorder rows across the worksheet by the values of a column."),
+    "Stack": ("Stack Columns", "Stack several columns into one long column with a subscripts column."),
+    "Unstack": ("Unstack Columns", "Split a column into separate columns for each group in a subscripts column."),
+    "Transpose": ("Transpose Columns", "Flip rows and columns into a new worksheet."),
+    "Subset": ("Subset Worksheet", "Create a new worksheet keeping rows that satisfy a condition (e.g. Diameter > 10.0)."),
+    "Recode": ("Code / Recode Values", "Map old text or numeric values to new values in a target column."),
     "Standardize": ("Standardize Columns", "Convert columns to z-scores (subtract mean, divide by standard deviation)."),
+    "CreateDOE": ("Create 2-Level Factorial Design", "Generate a Minitab 2^k full factorial DOE worksheet with replicates and center points."),
 }
-TOOL_ORDER = ["Calculator", "Random", "Pattern", "ProbDist", "Standardize", "Sort", "Stack"]
 
-RANDOM_DISTS = [("Normal", "Mean", "Std dev", 0.0, 1.0), ("Uniform", "Lower", "Upper", 0.0, 1.0), ("Integer", "Minimum", "Maximum", 1.0, 6.0),
-                ("Exponential", "Mean", "", 1.0, 0.0), ("Binomial", "Trials", "Event probability", 10.0, 0.5),
-                ("Poisson", "Mean", "", 4.0, 0.0), ("Bernoulli", "Event probability", "", 0.5, 0.0)]
+TOOL_ORDER = [
+    "Calculator", "Random", "Pattern", "ProbDist", "Standardize",
+    "Sort", "Stack", "Unstack", "Transpose", "Subset", "Recode", "CreateDOE",
+]
+
+RANDOM_DISTS = [
+    ("Normal", "Mean", "Std dev", 0.0, 1.0),
+    ("Uniform", "Lower", "Upper", 0.0, 1.0),
+    ("Integer", "Minimum", "Maximum", 1.0, 6.0),
+    ("Exponential", "Mean", "", 1.0, 0.0),
+    ("Weibull", "Shape (β)", "Scale (η)", 2.0, 100.0),
+    ("Lognormal", "Log-mean (μ)", "Log-sd (σ)", 0.0, 0.5),
+    ("Binomial", "Trials", "Event probability", 10.0, 0.5),
+    ("Poisson", "Mean", "", 4.0, 0.0),
+    ("Bernoulli", "Event probability", "", 0.5, 0.0),
+]
 
 
 def _dspin(v, lo=-1e12, hi=1e12, dec=6, step=0.1):
@@ -49,9 +85,10 @@ class ToolDialog(QDialog):
         self.app, self.key = app, key
         title, desc = TOOLS[key]
         self.setWindowTitle(title)
-        self.setMinimumWidth(560)
+        self.setMinimumWidth(590)
         v = QVBoxLayout(self)
         v.setContentsMargins(18, 16, 18, 16)
+        v.setSpacing(8)
         h = QLabel(title)
         h.setObjectName("h1")
         v.addWidget(h)
@@ -60,10 +97,12 @@ class ToolDialog(QDialog):
         d.setWordWrap(True)
         v.addWidget(d)
         self.body = QVBoxLayout()
+        self.body.setSpacing(8)
         v.addLayout(self.body)
         self.err = QFrame()
         self.err.setObjectName("error")
         el = QHBoxLayout(self.err)
+        el.setContentsMargins(10, 6, 10, 6)
         self.err_label = QLabel()
         self.err_label.setWordWrap(True)
         el.addWidget(self.err_label)
@@ -99,9 +138,9 @@ class ToolDialog(QDialog):
         r.addStretch(1)
         self.body.addLayout(r)
 
-    def _target(self):
-        self.target = QLineEdit(f"C{len(self.ws.cols) + 1}")
-        self.target.setFixedWidth(180)
+    def _target(self, default_name: str | None = None):
+        self.target = QLineEdit(default_name or f"C{len(self.ws.cols) + 1}")
+        self.target.setFixedWidth(185)
         self._hrow("Store result in column", self.target)
 
     def _col_checklist(self, numeric):
@@ -138,25 +177,35 @@ class ToolDialog(QDialog):
         self._target()
         self.body.addWidget(QLabel("Expression"))
         self.expr = QPlainTextEdit()
-        self.expr.setPlaceholderText("e.g.  (Weight - mean(Weight)) / sd(Weight)")
-        f = QFont("Menlo")
+        self.expr.setPlaceholderText("e.g.  (Weight - mean(Weight)) / sd(Weight)   or   ifelse(Diameter > 10.0, 1, 0)")
+        f = QFont("DejaVu Sans Mono")
         f.setStyleHint(QFont.StyleHint.Monospace)
         self.expr.setFont(f)
-        self.expr.setFixedHeight(72)
+        self.expr.setFixedHeight(74)
         self.body.addWidget(self.expr)
-        for label, items in (("Columns", [c.name for c in self.ws.cols]), ("Functions", calc.FUNCTIONS)):
+        for label, items, max_h in (("Columns", [c.name for c in self.ws.cols], 96), ("Functions", calc.FUNCTIONS, 120)):
             l = QLabel(label)
             l.setObjectName("muted")
             self.body.addWidget(l)
-            g = QGridLayout()
+            host = QWidget()
+            host.setObjectName("optScrollContent")
+            g = QGridLayout(host)
+            g.setContentsMargins(0, 0, 0, 0)
             g.setSpacing(4)
             for i, t in enumerate(items):
                 b = QPushButton(t)
                 b.setObjectName("chip")
-                ins = t if label == "Functions" or t.replace("_", "").isalnum() else f"'{t}'"
+                ins = f"{t}(" if label == "Functions" else (t if t.replace("_", "").isalnum() else f"'{t}'")
                 b.clicked.connect(lambda _=False, s=ins: (self.expr.insertPlainText(s), self.expr.setFocus()))
                 g.addWidget(b, i // 6, i % 6)
-            self.body.addLayout(g)
+            if len(items) > 18:
+                sc = QScrollArea()
+                sc.setWidgetResizable(True)
+                sc.setMaximumHeight(max_h)
+                sc.setWidget(host)
+                self.body.addWidget(sc)
+            else:
+                self.body.addWidget(host)
         self.go.setText("Calculate  ▸")
         self.go.clicked.connect(self._run_calc)
 
@@ -203,19 +252,33 @@ class ToolDialog(QDialog):
         except ValueError:
             self.error("The seed must be a whole number.")
             return
-        n, a, b, d = self.nrows.value(), self.p1.value(), self.p2.value(), self.rdist.currentIndex()
+        n, a, b = self.nrows.value(), self.p1.value(), self.p2.value()
+        dname = RANDOM_DISTS[self.rdist.currentIndex()][0]
         try:
-            if d == 0: x = a + b * rng.standard_normal(n)
-            elif d == 1: x = a + (b - a) * rng.random(n)
-            elif d == 2: x = rng.integers(int(a), int(b) + 1, n).astype(float)
-            elif d == 3: x = rng.exponential(a, n)
-            elif d == 4: x = rng.binomial(int(a), b, n).astype(float)
-            elif d == 5: x = rng.poisson(a, n).astype(float)
-            else: x = (rng.random(n) < a).astype(float)
+            if dname == "Normal":
+                x = a + b * rng.standard_normal(n)
+            elif dname == "Uniform":
+                x = a + (b - a) * rng.random(n)
+            elif dname == "Integer":
+                x = rng.integers(int(a), int(b) + 1, n).astype(float)
+            elif dname == "Exponential":
+                x = rng.exponential(a, n)
+            elif dname == "Weibull":
+                if a <= 0 or b <= 0:
+                    raise ValueError("Shape and Scale must be positive.")
+                x = b * rng.weibull(a, n)
+            elif dname == "Lognormal":
+                x = rng.lognormal(a, b, n)
+            elif dname == "Binomial":
+                x = rng.binomial(int(a), b, n).astype(float)
+            elif dname == "Poisson":
+                x = rng.poisson(a, n).astype(float)
+            else:
+                x = (rng.random(n) < a).astype(float)
         except ValueError as e:
             self.error(f"Invalid parameters: {e}")
             return
-        if d in (0, 1, 3):
+        if dname in ("Normal", "Uniform", "Exponential", "Weibull", "Lognormal"):
             x = np.round(x, 6)
         self._store(self.target.text(), True, [float(v) for v in x], f"Generated {n} values in “{self.target.text().strip()}”")
 
@@ -227,7 +290,7 @@ class ToolDialog(QDialog):
         for s in (self.each, self.cycles):
             s.setRange(1, 1000)
             s.setValue(1)
-        self._hrow("Repeat each value", self.each, "times; repeat the whole sequence", self.cycles, "times")
+        self._hrow("Repeat each value", self.each, "times; repeat whole sequence", self.cycles, "times")
         self._target()
         self.go.setText("Generate  ▸")
         self.go.clicked.connect(self._run_pattern)
@@ -289,6 +352,7 @@ class ToolDialog(QDialog):
             s = _dspin(val)
             self.param_row.addWidget(s)
             self.param_spins.append(s)
+        self.param_row.addStretch(1)
         self.mode_btns[0].setText("Probability P(X = x)" if d.discrete else "Density f(x)")
 
     def _run_prob(self):
@@ -329,7 +393,10 @@ class ToolDialog(QDialog):
             xv = d.inv(params, x) if mode == 2 else x
             sp.items.append(O.VLine(f"x = {fmt_num(xv)}", xv, O.DANGER, True))
         sp.legend = True
-        self.app.add_output(f"Probability Distribution: {d.name}", [O.Heading(f"{d.name} Distribution"), O.Note(pn), O.table([h1, h2], rows), sp])
+        self.app.add_output(
+            f"Probability Distribution: {d.name}",
+            [O.Heading(f"{d.name} Distribution"), O.Note(pn), O.table([h1, h2], rows), sp],
+        )
         self.accept()
 
     # ------------------------------------------------------------------ Sort
@@ -384,6 +451,130 @@ class ToolDialog(QDialog):
         self.app.notify("Columns stacked")
         self.error(None)
 
+    # ------------------------------------------------------------------ Unstack (Minitab Data > Unstack)
+    def _build_Unstack(self):
+        names = [c.name for c in self.ws.cols]
+        self.u_val = QComboBox()
+        self.u_val.addItems(names)
+        self.u_sub = QComboBox()
+        self.u_sub.addItems(names)
+        if len(names) > 1:
+            self.u_val.setCurrentIndex(min(2, len(names) - 1))
+            self.u_sub.setCurrentIndex(0)
+        self._hrow("Unstack data in:", self.u_val, "Using subscripts in:", self.u_sub)
+        self.u_prefix = QLineEdit("")
+        self.u_prefix.setPlaceholderText("Optional column name prefix")
+        self._hrow("Column prefix (optional):", self.u_prefix)
+        self.go.setText("Unstack  ▸")
+        self.go.clicked.connect(self._run_unstack)
+
+    def _run_unstack(self):
+        if not self.ws.cols:
+            return
+        vc, sc = self.u_val.currentIndex(), self.u_sub.currentIndex()
+        if vc == sc:
+            self.error("Data column and subscripts column must be different.")
+            return
+        self.app.push_history()
+        created = self.ws.unstack_by(vc, sc, self.u_prefix.text())
+        if not created:
+            self.error("No non-empty group levels found in the subscripts column.")
+            return
+        self.app.sheet_changed()
+        self.app.notify(f"Unstacked into {len(created)} column(s): {', '.join(created[:4])}")
+        self.error(None)
+
+    # ------------------------------------------------------------------ Transpose
+    def _build_Transpose(self):
+        self.body.addWidget(QLabel("Columns to transpose (leave unchecked to transpose all columns):"))
+        self.tr_cols = self._col_checklist(False)
+        self.tr_name = QLineEdit(f"{self.ws.name} (Transposed)")
+        self.tr_name.setFixedWidth(240)
+        self._hrow("New worksheet name:", self.tr_name)
+        self.go.setText("Transpose  ▸")
+        self.go.clicked.connect(self._run_transpose)
+
+    def _run_transpose(self):
+        cols = self._checked(self.tr_cols) or None
+        if self.ws.used_rows() == 0:
+            self.error("This worksheet has no data rows to transpose.")
+            return
+        self.app.push_history()
+        new_ws = self.ws.transpose_sheet(cols, self.tr_name.text().strip() or None)
+        self.app.project.sheets.append(new_ws)
+        self.app.set_view("sheet", len(self.app.project.sheets) - 1)
+        self.app.notify(f"Created transposed worksheet “{new_ws.name}”")
+        self.accept()
+
+    # ------------------------------------------------------------------ Subset Worksheet
+    def _build_Subset(self):
+        self.body.addWidget(QLabel("Condition expression (rows with non-zero / true result are kept):"))
+        self.sub_expr = QLineEdit()
+        self.sub_expr.setPlaceholderText("e.g.  Diameter > 10.0   or   Weight >= mean(Weight)")
+        self.body.addWidget(self.sub_expr)
+        self.sub_name = QLineEdit(f"{self.ws.name} (Subset)")
+        self.sub_name.setFixedWidth(240)
+        self._hrow("New worksheet name:", self.sub_name)
+        self.go.setText("Create Subset  ▸")
+        self.go.clicked.connect(self._run_subset)
+
+    def _run_subset(self):
+        expr = self.sub_expr.text().strip()
+        if not expr:
+            self.error("Enter a filter condition such as Diameter > 10.0.")
+            return
+        try:
+            res = calc.eval_column(expr, self.ws)
+        except calc.CalcError as e:
+            self.error(str(e))
+            return
+        mask = [bool(v is not None and v != 0.0) for v in res]
+        if not any(mask):
+            self.error("No rows matched that condition.")
+            return
+        self.app.push_history()
+        new_ws = self.ws.subset_sheet(mask, self.sub_name.text().strip() or None)
+        self.app.project.sheets.append(new_ws)
+        self.app.set_view("sheet", len(self.app.project.sheets) - 1)
+        self.app.notify(f"Created subset “{new_ws.name}” with {sum(mask)} matching row(s)")
+        self.accept()
+
+    # ------------------------------------------------------------------ Code / Recode
+    def _build_Recode(self):
+        self.rc_col = QComboBox()
+        self.rc_col.addItems([c.name for c in self.ws.cols])
+        self._hrow("Source column:", self.rc_col)
+        self.body.addWidget(QLabel("Mappings (one per line:  old_value = new_value)"))
+        self.rc_map = QPlainTextEdit()
+        self.rc_map.setPlaceholderText("Machine A = Line 1\nMachine B = Line 2\nMachine C = Line 3")
+        self.rc_map.setFixedHeight(95)
+        self.body.addWidget(self.rc_map)
+        self._target("Recoded")
+        self.go.setText("Recode  ▸")
+        self.go.clicked.connect(self._run_recode)
+
+    def _run_recode(self):
+        if not self.ws.cols:
+            return
+        mapping: dict[str, str] = {}
+        for line in self.rc_map.toPlainText().splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                mapping[k.strip()] = v.strip()
+        if not mapping:
+            self.error("Enter at least one mapping line using 'old = new'.")
+            return
+        c = self.ws.cols[self.rc_col.currentIndex()]
+        n = self.ws.used_rows()
+        raw_out = []
+        for r in range(n):
+            cur = c.display(r)
+            raw_out.append(mapping.get(cur, cur))
+        non_empty = [s for s in raw_out if s != ""]
+        is_num = bool(non_empty) and all(parse_number(s) is not None for s in non_empty)
+        vals = [parse_number(s) if s != "" else None for s in raw_out] if is_num else raw_out
+        self._store(self.target.text(), is_num, vals, f"Recoded {len(mapping)} value(s) into “{self.target.text().strip()}”")
+
     # ------------------------------------------------------------------ Standardize
     def _build_Standardize(self):
         self.body.addWidget(QLabel("Columns to standardize"))
@@ -413,3 +604,78 @@ class ToolDialog(QDialog):
         self.app.sheet_changed()
         self.app.notify("Standardized columns added")
         self.error(None)
+
+    # ------------------------------------------------------------------ Create 2^k Factorial DOE
+    def _build_CreateDOE(self):
+        self.doe_k = QSpinBox()
+        self.doe_k.setRange(2, 6)
+        self.doe_k.setValue(3)
+        self.doe_reps = QSpinBox()
+        self.doe_reps.setRange(1, 20)
+        self.doe_reps.setValue(1)
+        self.doe_center = QSpinBox()
+        self.doe_center.setRange(0, 20)
+        self.doe_center.setValue(0)
+        self._hrow("Number of factors (2–6):", self.doe_k, "Replicates:", self.doe_reps, "Center points:", self.doe_center)
+
+        self.doe_rand = QCheckBox("Randomize run order")
+        self.doe_rand.setChecked(True)
+        self.body.addWidget(self.doe_rand)
+
+        self.doe_factors_box = QVBoxLayout()
+        self.body.addLayout(self.doe_factors_box)
+        self.doe_k.valueChanged.connect(self._rebuild_doe_factors)
+        self._rebuild_doe_factors(3)
+        self.go.setText("Create Design  ▸")
+        self.go.clicked.connect(self._run_create_doe)
+
+    def _rebuild_doe_factors(self, k: int):
+        clear_layout(self.doe_factors_box)
+        self.doe_rows = []
+        defaults = [("Temperature", -1.0, 1.0), ("Pressure", -1.0, 1.0), ("Speed", -1.0, 1.0),
+                    ("Catalyst", -1.0, 1.0), ("Time", -1.0, 1.0), ("FeedRate", -1.0, 1.0)]
+        for i in range(k):
+            nm0, lo0, hi0 = defaults[i]
+            r = QHBoxLayout()
+            ne = QLineEdit(nm0)
+            ne.setFixedWidth(140)
+            lo = _dspin(lo0, -1e9, 1e9, 3, 1.0)
+            hi = _dspin(hi0, -1e9, 1e9, 3, 1.0)
+            r.addWidget(QLabel(f"Factor {chr(65 + i)}:"))
+            r.addWidget(ne)
+            r.addWidget(QLabel("Low:"))
+            r.addWidget(lo)
+            r.addWidget(QLabel("High:"))
+            r.addWidget(hi)
+            r.addStretch(1)
+            self.doe_factors_box.addLayout(r)
+            self.doe_rows.append((ne, lo, hi))
+
+    def _run_create_doe(self):
+        factors = []
+        seen = set()
+        for ne, lo, hi in self.doe_rows:
+            nm = ne.text().strip()
+            if not nm:
+                self.error("Every factor must have a name.")
+                return
+            if nm.lower() in seen:
+                self.error(f"Duplicate factor name “{nm}”.")
+                return
+            if lo.value() == hi.value():
+                self.error(f"Low and High levels for “{nm}” must be different.")
+                return
+            seen.add(nm.lower())
+            factors.append((nm, lo.value(), hi.value()))
+        ws = make_factorial_2level(
+            factors,
+            replicates=self.doe_reps.value(),
+            center_pts=self.doe_center.value(),
+            randomize=self.doe_rand.isChecked(),
+            name=f"DOE 2^{len(factors)} Factorial",
+        )
+        self.app.push_history()
+        self.app.project.sheets.append(ws)
+        self.app.set_view("sheet", len(self.app.project.sheets) - 1)
+        self.app.notify(f"Created {ws.used_rows()}-run 2^{len(factors)} factorial design — enter measurements in “Response”")
+        self.accept()

@@ -72,10 +72,11 @@ def run(kind, ws, p):
         out.append(Heading(title))
         if errs:
             k = float(len(errs))
-            mape = sum(abs((a - f) / a) for a, f in errs if a != 0) / k * 100
+            nz = [abs((a - f) / a) for a, f in errs if a != 0]
+            mape = (sum(nz) / len(nz) * 100) if nz else math.nan
             mad = sum(abs(a - f) for a, f in errs) / k
             msd = sum((a - f) ** 2 for a, f in errs) / k
-            out.append(table(["Accuracy measure", "Value"], [["MAPE", f"{mape:.3f}"], ["MAD", f4(mad)], ["MSD", f4(msd)]]))
+            out.append(table(["Accuracy measure", "Value"], [["MAPE", "*" if math.isnan(mape) else f"{mape:.3f}"], ["MAD", f4(mad)], ["MSD", f4(msd)]]))
             if kind == K.ExpSmooth:
                 out.append(Stats([("Next-period forecast", f4(smooth[n - 1]))]))
         actual = [[i + 1.0, v] for i, v in enumerate(x)]

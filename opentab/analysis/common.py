@@ -16,23 +16,64 @@ class AnalysisError(Exception):
 
 class Kind(str, Enum):
     # Stat > Basic
-    Descriptive = "Descriptive"; Tally = "Tally"; OneSampleT = "OneSampleT"; TwoSampleT = "TwoSampleT"; PairedT = "PairedT"
-    OneProp = "OneProp"; TwoProp = "TwoProp"; Correlation = "Correlation"; Covariance = "Covariance"; Normality = "Normality"
-    ChiSquare = "ChiSquare"; Variances = "Variances"
-    # Regression / ANOVA
-    Regression = "Regression"; FittedLine = "FittedLine"; OneWayAnova = "OneWayAnova"; TwoWayAnova = "TwoWayAnova"
+    Descriptive = "Descriptive"
+    Tally = "Tally"
+    OneSampleZ = "OneSampleZ"
+    OneSampleT = "OneSampleT"
+    TwoSampleT = "TwoSampleT"
+    PairedT = "PairedT"
+    OneProp = "OneProp"
+    TwoProp = "TwoProp"
+    Correlation = "Correlation"
+    Covariance = "Covariance"
+    Normality = "Normality"
+    OutlierTest = "OutlierTest"
+    ChiSquare = "ChiSquare"
+    Variances = "Variances"
+    # Regression / ANOVA / DOE / Multivariate / Reliability
+    Regression = "Regression"
+    FittedLine = "FittedLine"
+    OneWayAnova = "OneWayAnova"
+    TwoWayAnova = "TwoWayAnova"
+    FactorialAnova = "FactorialAnova"
+    PCA = "PCA"
+    WeibullAnalysis = "WeibullAnalysis"
     # Nonparametric
-    MannWhitney = "MannWhitney"; KruskalWallis = "KruskalWallis"; Wilcoxon = "Wilcoxon"
-    # Quality
-    RunChart = "RunChart"; IMR = "IMR"; XbarR = "XbarR"; XbarS = "XbarS"; PChart = "PChart"; CChart = "CChart"
-    Capability = "Capability"; Pareto = "Pareto"
+    MannWhitney = "MannWhitney"
+    KruskalWallis = "KruskalWallis"
+    Wilcoxon = "Wilcoxon"
+    # Quality & MSA
+    RunChart = "RunChart"
+    IMR = "IMR"
+    XbarR = "XbarR"
+    XbarS = "XbarS"
+    PChart = "PChart"
+    NPChart = "NPChart"
+    CChart = "CChart"
+    UChart = "UChart"
+    Capability = "Capability"
+    CapabilitySixpack = "CapabilitySixpack"
+    GageRR = "GageRR"
+    Pareto = "Pareto"
     # Time series
-    TimeSeriesPlot = "TimeSeriesPlot"; MovingAverage = "MovingAverage"; ExpSmooth = "ExpSmooth"; Acf = "Acf"
+    TimeSeriesPlot = "TimeSeriesPlot"
+    MovingAverage = "MovingAverage"
+    ExpSmooth = "ExpSmooth"
+    Acf = "Acf"
     # Graph
-    Scatter = "Scatter"; LinePlot = "LinePlot"; Histogram = "Histogram"; Boxplot = "Boxplot"; IndividualValue = "IndividualValue"
-    IntervalPlot = "IntervalPlot"; ProbPlot = "ProbPlot"; BarChart = "BarChart"; PieChart = "PieChart"; MatrixPlot = "MatrixPlot"
+    Scatter = "Scatter"
+    LinePlot = "LinePlot"
+    Histogram = "Histogram"
+    Boxplot = "Boxplot"
+    IndividualValue = "IndividualValue"
+    IntervalPlot = "IntervalPlot"
+    ProbPlot = "ProbPlot"
+    BarChart = "BarChart"
+    PieChart = "PieChart"
+    MatrixPlot = "MatrixPlot"
     # Other
-    ColumnStats = "ColumnStats"; SampleSize = "SampleSize"
+    ColumnStats = "ColumnStats"
+    SampleSize = "SampleSize"
 
     @property
     def title(self) -> str:
@@ -54,24 +95,64 @@ class Kind(str, Enum):
 K = Kind
 
 TITLES = {
-    K.Descriptive: "Display Descriptive Statistics", K.Tally: "Tally Individual Variables", K.OneSampleT: "1-Sample t",
-    K.TwoSampleT: "2-Sample t", K.PairedT: "Paired t", K.OneProp: "1 Proportion", K.TwoProp: "2 Proportions",
-    K.Correlation: "Correlation", K.Covariance: "Covariance", K.Normality: "Normality Test",
-    K.ChiSquare: "Chi-Square Test for Association", K.Variances: "Test for Equal Variances",
-    K.Regression: "Regression", K.FittedLine: "Fitted Line Plot", K.OneWayAnova: "One-Way ANOVA", K.TwoWayAnova: "Two-Way ANOVA",
-    K.MannWhitney: "Mann-Whitney Test", K.KruskalWallis: "Kruskal-Wallis Test", K.Wilcoxon: "1-Sample Wilcoxon",
-    K.RunChart: "Run Chart", K.IMR: "I-MR Chart", K.XbarR: "Xbar-R Chart", K.XbarS: "Xbar-S Chart", K.PChart: "P Chart",
-    K.CChart: "C Chart", K.Capability: "Capability Analysis (Normal)", K.Pareto: "Pareto Chart",
-    K.TimeSeriesPlot: "Time Series Plot", K.MovingAverage: "Moving Average", K.ExpSmooth: "Single Exponential Smoothing",
-    K.Acf: "Autocorrelation", K.Scatter: "Scatterplot", K.LinePlot: "Line Plot", K.Histogram: "Histogram", K.Boxplot: "Boxplot",
-    K.IndividualValue: "Individual Value Plot", K.IntervalPlot: "Interval Plot", K.ProbPlot: "Probability Plot",
-    K.BarChart: "Bar Chart", K.PieChart: "Pie Chart", K.MatrixPlot: "Matrix Plot", K.ColumnStats: "Column Statistics",
+    K.Descriptive: "Display Descriptive Statistics",
+    K.Tally: "Tally Individual Variables",
+    K.OneSampleZ: "1-Sample Z",
+    K.OneSampleT: "1-Sample t",
+    K.TwoSampleT: "2-Sample t",
+    K.PairedT: "Paired t",
+    K.OneProp: "1 Proportion",
+    K.TwoProp: "2 Proportions",
+    K.Correlation: "Correlation",
+    K.Covariance: "Covariance",
+    K.Normality: "Normality Test",
+    K.OutlierTest: "Outlier Test (Grubbs)",
+    K.ChiSquare: "Chi-Square Test for Association",
+    K.Variances: "Test for Equal Variances",
+    K.Regression: "Regression",
+    K.FittedLine: "Fitted Line Plot",
+    K.OneWayAnova: "One-Way ANOVA",
+    K.TwoWayAnova: "Two-Way ANOVA",
+    K.FactorialAnova: "Analyze Factorial Design (DOE)",
+    K.PCA: "Principal Components Analysis",
+    K.WeibullAnalysis: "Distribution Analysis (Weibull)",
+    K.MannWhitney: "Mann-Whitney Test",
+    K.KruskalWallis: "Kruskal-Wallis Test",
+    K.Wilcoxon: "1-Sample Wilcoxon",
+    K.RunChart: "Run Chart",
+    K.IMR: "I-MR Chart",
+    K.XbarR: "Xbar-R Chart",
+    K.XbarS: "Xbar-S Chart",
+    K.PChart: "P Chart",
+    K.NPChart: "NP Chart",
+    K.CChart: "C Chart",
+    K.UChart: "U Chart",
+    K.Capability: "Capability Analysis (Normal)",
+    K.CapabilitySixpack: "Capability Sixpack (Normal)",
+    K.GageRR: "Gage R&R Study (Crossed)",
+    K.Pareto: "Pareto Chart",
+    K.TimeSeriesPlot: "Time Series Plot",
+    K.MovingAverage: "Moving Average",
+    K.ExpSmooth: "Single Exponential Smoothing",
+    K.Acf: "Autocorrelation",
+    K.Scatter: "Scatterplot",
+    K.LinePlot: "Line Plot",
+    K.Histogram: "Histogram",
+    K.Boxplot: "Boxplot",
+    K.IndividualValue: "Individual Value Plot",
+    K.IntervalPlot: "Interval Plot",
+    K.ProbPlot: "Probability Plot",
+    K.BarChart: "Bar Chart",
+    K.PieChart: "Pie Chart",
+    K.MatrixPlot: "Matrix Plot",
+    K.ColumnStats: "Column Statistics",
     K.SampleSize: "Power and Sample Size",
 }
 
 DESCRIPTIONS = {
     K.Descriptive: "Mean, standard deviation, quartiles, skewness and more for one or more columns.",
     K.Tally: "Counts, percents and cumulative percents of each distinct value.",
+    K.OneSampleZ: "Test a population mean and confidence interval using a known standard deviation σ.",
     K.OneSampleT: "Test whether a mean differs from a target and get a confidence interval.",
     K.TwoSampleT: "Compare the means of two independent groups.",
     K.PairedT: "Compare two measurements taken on the same units.",
@@ -80,23 +161,31 @@ DESCRIPTIONS = {
     K.Correlation: "Pearson or Spearman correlation between columns, with p-values.",
     K.Covariance: "Covariance matrix of the selected columns.",
     K.Normality: "Anderson-Darling and Jarque-Bera tests with a normal probability plot.",
+    K.OutlierTest: "Grubbs' test to detect extreme outliers in normal samples with critical bounds plot.",
     K.ChiSquare: "Test whether two categorical variables are associated.",
     K.Variances: "Levene's, Bartlett's and F tests for equal variances across groups.",
     K.Regression: "Multiple linear regression with coefficients, ANOVA, VIF and residual plots.",
     K.FittedLine: "Fit a linear or polynomial line with confidence and prediction bands.",
     K.OneWayAnova: "Compare means across groups with Tukey, Fisher or Bonferroni comparisons.",
     K.TwoWayAnova: "Two factors with optional interaction; main-effects and interaction plots.",
+    K.FactorialAnova: "Fit main effects and 2-way interactions with coded effects and Pareto of Standardized Effects.",
+    K.PCA: "Eigenvalues, explained variance, loadings, scree plot and PC2 vs PC1 score plot.",
+    K.WeibullAnalysis: "Fit 2-parameter Weibull lifetime distribution (β, η, MTTF, B10/B50/B90) and reliability curves.",
     K.MannWhitney: "Non-parametric comparison of two independent samples.",
     K.KruskalWallis: "Non-parametric comparison of several groups.",
     K.Wilcoxon: "Non-parametric test of a median using signed ranks.",
     K.RunChart: "Plot data in time order with a runs test for randomness.",
-    K.IMR: "Individuals and moving range control charts.",
+    K.IMR: "Individuals and moving range control charts with Minitab special-cause tests.",
     K.XbarR: "Subgroup mean and range control charts.",
     K.XbarS: "Subgroup mean and standard-deviation control charts.",
     K.PChart: "Control chart for proportion defective.",
+    K.NPChart: "Control chart for number of defectives per subgroup.",
     K.CChart: "Control chart for count of defects per unit.",
+    K.UChart: "Control chart for defects per inspection unit across variable sample sizes.",
     K.Capability: "Cp, Cpk, Pp, Ppk and expected defect rates against specifications.",
-    K.Pareto: "Rank categories by frequency with a cumulative percentage line.",
+    K.CapabilitySixpack: "All-in-one SPC control charts, normality test, run chart and Cp/Cpk/Pp/Ppk capability summary.",
+    K.GageRR: "Crossed ANOVA Measurement Systems Analysis (%Contribution, %StudyVar, %Tolerance, ndc and 4 MSA plots).",
+    K.Pareto: "Rank categories by frequency with a cumulative percentage curve and dual axis.",
     K.TimeSeriesPlot: "Line plot of one or more series in time order.",
     K.MovingAverage: "Smooth a series with a moving average and report accuracy.",
     K.ExpSmooth: "Smooth a series with single exponential smoothing.",
@@ -122,7 +211,6 @@ _YVARIANTS = [
     ("Multiple Y's, With Groups", "Several Y variables, clustered by group."),
 ]
 
-# Graph "gallery" choices shown before the dialog (Minitab's Simple / With Groups / …).
 VARIANTS = {
     K.Scatter: [
         ("Simple", "One point per row: Y against X."),
@@ -155,8 +243,10 @@ VARIANTS = {
         ("Cluster", "Bars grouped side by side by a second variable."),
         ("Stack", "Bars stacked by a second variable."),
     ],
-    K.MatrixPlot: [("Matrix of Plots, Simple", "Scatterplot of every pair."),
-                   ("Matrix of Plots, With Groups", "Every pair, coloured by group.")],
+    K.MatrixPlot: [
+        ("Matrix of Plots, Simple", "Scatterplot of every pair."),
+        ("Matrix of Plots, With Groups", "Every pair, coloured by group."),
+    ],
 }
 
 
@@ -217,18 +307,24 @@ class Params:
     variant: int = 0      # graph gallery choice (index into Kind.variants)
     overlay: bool = False  # overlay several Y variables on a single graph
     bars_fn: bool = False  # bar chart: bars show a function of a variable instead of counts
+    tolerance: str = ""    # Gage R&R process tolerance (USL - LSL)
 
     @staticmethod
     def new(kind: Kind) -> "Params":
         p = Params()
-        if kind in (K.Capability, K.Descriptive, K.Regression, K.FittedLine, K.TwoWayAnova):
+        if kind in (
+            K.Capability, K.CapabilitySixpack, K.Descriptive, K.Regression,
+            K.FittedLine, K.TwoWayAnova, K.FactorialAnova, K.PCA,
+        ):
             p.flag1 = True
         if kind == K.BarChart:
             p.stat = "Sum"
-        if kind in (K.IMR, K.XbarR, K.XbarS):
-            p.subgroup = 1 if kind == K.IMR else 5
-        if kind == K.PChart:
-            p.subgroup = 50
+        if kind in (K.IMR, K.XbarR, K.XbarS, K.CapabilitySixpack):
+            p.subgroup = 1 if kind in (K.IMR, K.CapabilitySixpack) else 5
+        if kind in (K.PChart, K.NPChart, K.UChart):
+            p.subgroup = 50 if kind in (K.PChart, K.NPChart) else 1
+        if kind == K.OutlierTest:
+            p.alpha = 0.05
         return p
 
     def clone(self) -> "Params":
@@ -258,8 +354,8 @@ def slots(kind: Kind, p: Params) -> list[Slot]:
         return [s("a", "Variables", True, True), s("c", "By variable (optional)", False, False)]
     if kind == K.Tally:
         return [s("a", "Variables", True, False)]
-    if kind in (K.OneSampleT, K.Wilcoxon):
-        return [s("a", "Samples in columns", True, True)]
+    if kind in (K.OneSampleZ, K.OneSampleT, K.Wilcoxon, K.OutlierTest, K.WeibullAnalysis):
+        return [s("a", "Variables" if kind in (K.OutlierTest, K.WeibullAnalysis) else "Samples in columns", True, True)]
     if kind in (K.TwoSampleT, K.MannWhitney):
         if p.stacked:
             return [s("a", "Response (stacked)", False, True), s("c", "Subscripts (groups)", False, False)]
@@ -268,7 +364,7 @@ def slots(kind: Kind, p: Params) -> list[Slot]:
         return [s("a", "Sample 1", False, True), s("b", "Sample 2", False, True)]
     if kind in (K.OneProp, K.TwoProp, K.SampleSize):
         return []
-    if kind in (K.Correlation, K.Covariance, K.Normality, K.Acf):
+    if kind in (K.Correlation, K.Covariance, K.Normality, K.Acf, K.PCA):
         return [s("a", "Variables", True, True)]
     if kind == K.ChiSquare:
         if p.flag1:
@@ -278,18 +374,28 @@ def slots(kind: Kind, p: Params) -> list[Slot]:
         return [s("a", "Response", False, True), s("c", "Factor", False, False)]
     if kind == K.Regression:
         return [s("a", "Response (Y)", False, True), s("b", "Predictors (X)", True, True)]
+    if kind == K.FactorialAnova:
+        return [s("a", "Response (Y)", False, True), s("b", "Factors (2 or more)", True, False)]
     if kind == K.FittedLine:
         return [s("a", "Response (Y)", False, True), s("b", "Predictor (X)", False, True)]
     if kind == K.TwoWayAnova:
         return [s("a", "Response", False, True), s("c", "Factor 1", False, False), s("d", "Factor 2", False, False)]
-    if kind in (K.RunChart, K.IMR, K.Capability, K.MovingAverage, K.ExpSmooth, K.ColumnStats):
+    if kind == K.GageRR:
+        return [
+            s("a", "Measurement data", False, True),
+            s("c", "Part numbers", False, False),
+            s("d", "Operators", False, False),
+        ]
+    if kind in (K.RunChart, K.IMR, K.Capability, K.CapabilitySixpack, K.MovingAverage, K.ExpSmooth, K.ColumnStats):
         return [s("a", "Variable", False, True)]
     if kind in (K.XbarR, K.XbarS):
         return [s("a", "Observations (one column, or one column per subgroup position)", True, True)]
-    if kind == K.PChart:
+    if kind in (K.PChart, K.NPChart):
         return [s("a", "Number of defectives", False, True), s("b", "Subgroup sizes (optional)", False, True)]
     if kind == K.CChart:
         return [s("a", "Number of defects", False, True)]
+    if kind == K.UChart:
+        return [s("a", "Number of defects", False, True), s("b", "Inspection units / subgroup sizes (optional)", False, True)]
     if kind == K.Pareto:
         return [s("a", "Defects / categories", False, False), s("b", "Counts (optional)", False, True)]
     grp = [s("c", "Categorical variable for grouping", False, False)] if g else []
@@ -393,6 +499,20 @@ def t_inference(est, null, se, df, conf, alt):
     if alt == "less":
         return t, S.t_cdf(t, df), -math.inf, est + S.t_ppf(c, df) * se
     return t, 1.0 - S.t_cdf(t, df), est - S.t_ppf(c, df) * se, math.inf
+
+
+def z_inference(est, null, se, conf, alt):
+    """Returns (z, p, ci_lo, ci_hi)."""
+    z = (est - null) / se
+    c = conf / 100.0
+    if alt == "two":
+        zc = S.norm_ppf(1.0 - (1.0 - c) / 2.0)
+        return z, 2.0 * (1.0 - S.norm_cdf(abs(z))), est - zc * se, est + zc * se
+    if alt == "less":
+        zc = S.norm_ppf(c)
+        return z, S.norm_cdf(z), -math.inf, est + zc * se
+    zc = S.norm_ppf(c)
+    return z, 1.0 - S.norm_cdf(z), est - zc * se, math.inf
 
 
 def ci_str(lo, hi) -> str:

@@ -2,8 +2,14 @@
 import math
 
 import numpy as np
-import pytest
-from scipy import stats as st
+try:
+    import pytest
+except ImportError:
+    pytest = None
+try:
+    from scipy import stats as st
+except ImportError:
+    st = None
 
 from opentab import calc
 from opentab.analysis import AnalysisError, Kind as K, Params, run
@@ -289,3 +295,102 @@ def test_regression_matches_numpy():
     beta = np.linalg.lstsq(X, y, rcond=None)[0]
     for i in range(3):
         assert abs(_num(t.rows[i][1]) - beta[i]) < 1e-3 * max(1, abs(beta[i]))
+
+
+# --------------------------------------------------------------------------------------------- Minitab extensions & GraphStyle
+def test_minitab_extra_analyses_and_spc_rules():
+    from opentab.data import make_factorial_2level, parse_excel, to_excel
+    from opentab.output import COLOR_PRESETS, FONT_FAMILIES, GraphStyle, PlotSpec
+    from opentab import plotting
+    from opentab.theme import DARK, LIGHT
+    from matplotlib.figure import Figure
+    import tempfile
+
+    sheets = sample_data()
+    manuf, defects, bp, gage = sheets
+
+    # 1-Sample Z & Grubbs Outlier Test
+    p = Params.new(K.OneSampleZ); p.a = [2]; p.mu0 = 10.0; p.sigma = 0.15
+    assert "Z-Value" in show(K.OneSampleZ, manuf, p)
+
+    p = Params.new(K.OutlierTest); p.a = [2]; p.alpha = 0.05
+    assert "Grubbs" in show(K.OutlierTest, manuf, p)
+
+    # PCA & Weibull Reliability
+    p = Params.new(K.PCA); p.a = [2, 3, 4]
+    assert "Eigenvalue" in show(K.PCA, manuf, p)
+
+    p = Params.new(K.WeibullAnalysis); p.a = [3]
+    wt = show(K.WeibullAnalysis, manuf, p)
+    assert "Shape" in wt and "Scale" in wt and "MTTF" in wt
+
+    # NP Chart, U Chart, Capability Sixpack, Gage R&R (Crossed MSA)
+    p = Params.new(K.NPChart); p.a = [1]; p.subgroup = 100
+    assert run(K.NPChart, defects, p)
+    p = Params.new(K.UChart); p.a = [1]; p.subgroup = 10
+    assert run(K.UChart, defects, p)
+
+    p = Params.new(K.CapabilitySixpack); p.a = [2]; p.lsl = "9.6"; p.usl = "10.4"; p.subgroup = 5
+    six = run(K.CapabilitySixpack, manuf, p)
+    assert sum(1 for b in six if isinstance(b, PlotSpec)) >= 4
+
+    p = Params.new(K.GageRR); p.a = [2]; p.c = 0; p.d = 1; p.tolerance = "1.0"
+    grr = show(K.GageRR, gage, p)
+    assert "Total Gage R&R" in grr and "Repeatability" in grr and "Distinct Categories (ndc)" in grr
+
+    # 2^k Factorial DOE creation & analysis
+    doe = make_factorial_2level([("Temp", 100, 150), ("Press", 20, 40)], replicates=2, randomize=False)
+    for r in range(doe.used_rows()):
+        doe.cols[-1].values[r] = 10.0 + 0.3 * doe.cols[4].values[r] - 0.2 * doe.cols[5].values[r] + (r % 3) * 0.4
+    p = Params.new(K.FactorialAnova); p.a = [6]; p.b = [4, 5]
+    ft = show(K.FactorialAnova, doe, p)
+    assert "Coded Coefficients" in ft or "Effect" in ft
+
+    # Worksheet Minitab data transforms & '*' missing token + Excel roundtrip
+    mcopy = manuf.clone()
+    created = mcopy.unstack_by(2, 0, "Dia")
+    assert len(created) == 3
+    tr = manuf.transpose_sheet([2, 3])
+    assert tr.used_rows() == 2
+    sub = manuf.subset_sheet([r < 10 for r in range(manuf.used_rows())])
+    assert sub.used_rows() == 10
+
+    c = Column("NumCol", True, [1.0, 2.0])
+    c.set_str(1, "*")
+    assert c.numeric and c.values[1] is None
+
+    with tempfile.TemporaryDirectory() as td:
+        xp = f"{td}/test.xlsx"
+        to_excel(manuf, xp)
+        loaded = parse_excel(xp)
+        assert len(loaded) == 1 and loaded[0].used_rows() == manuf.used_rows()
+
+    # Post-creation GraphStyle customization (colors, presets, custom series colors, fonts, spines, HTML SVG export)
+    spec = next(b for b in six if isinstance(b, PlotSpec))
+    for preset_key in COLOR_PRESETS:
+        spec.style = GraphStyle(
+            palette_name=preset_key,
+            custom_colors={0: "#e11d48"},
+            bg_color="#ffffff" if preset_key == "mono" else "",
+            font_family=FONT_FAMILIES[2],
+            title_size=14.0,
+            title_bold=True,
+            title_italic=True,
+            title_align="center",
+            subtitle="Customized Subtitle",
+            label_size=11.0,
+            tick_size=9.5,
+            line_scale=1.35,
+            marker_scale=1.25,
+            bar_alpha=0.75,
+            grid_style="dotted",
+            spine_style="clean",
+            legend_pos="upper right",
+        )
+        d_rt = GraphStyle.from_dict(spec.style.to_dict())
+        assert d_rt.palette_name == preset_key and d_rt.custom_colors[0] == "#e11d48"
+        for pal in (DARK, LIGHT):
+            fig = Figure(figsize=(6, 4))
+            plotting.render(spec, fig, pal)
+    html_out = plotting.entries_to_html([OutputEntry(1, "Sixpack", "Manufacturing", six)], LIGHT)
+    assert "<svg" in html_out and "Customized Subtitle" in html_out

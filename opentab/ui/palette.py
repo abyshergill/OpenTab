@@ -1,4 +1,4 @@
-"""Command palette (Ctrl/⌘+K): fuzzy search over every analysis, tool and action."""
+"""Command palette (Ctrl/⌘+K): fuzzy search over every analysis, Minitab tool, and action."""
 from __future__ import annotations
 
 from PyQt6.QtCore import Qt
@@ -6,40 +6,69 @@ from PyQt6.QtWidgets import QDialog, QLabel, QLineEdit, QListWidget, QListWidget
 
 KEYWORDS = {
     "Descriptive": "summary mean median stdev quartiles skewness statistics",
+    "Tally": "counts frequencies percents categorical",
+    "OneSampleZ": "one sample z test known sigma confidence interval mean",
     "OneSampleT": "one sample t test ttest mean confidence interval",
     "TwoSampleT": "two sample t test ttest welch compare means independent",
     "PairedT": "paired t test ttest before after difference",
     "OneProp": "one proportion binomial exact rate",
     "TwoProp": "two proportions compare rates",
-    "Correlation": "pearson spearman relationship association",
+    "Correlation": "pearson spearman relationship association matrix",
+    "Covariance": "covariance matrix variance",
     "Normality": "anderson darling jarque bera normal distribution test",
+    "OutlierTest": "grubbs outlier extreme anomaly test",
     "ChiSquare": "chi square chisq contingency crosstab categorical",
     "Variances": "levene bartlett f test homogeneity variance",
-    "Regression": "linear model ols multiple predictors least squares",
+    "Regression": "linear model ols multiple predictors least squares vif",
     "FittedLine": "polynomial curve fit trend line prediction interval",
     "OneWayAnova": "anova f test one way tukey fisher bonferroni compare groups",
     "TwoWayAnova": "anova two way factorial interaction glm",
+    "FactorialAnova": "doe factorial design effects pareto main interaction",
+    "PCA": "principal components multivariate eigenvalues scree loadings",
+    "WeibullAnalysis": "reliability survival weibull life b10 mttf failure",
     "MannWhitney": "nonparametric wilcoxon rank sum u test",
     "KruskalWallis": "nonparametric rank anova",
     "Wilcoxon": "nonparametric signed rank median",
-    "IMR": "individuals moving range control chart spc shewhart",
-    "XbarR": "control chart spc subgroup shewhart", "XbarS": "control chart spc subgroup shewhart",
-    "PChart": "control chart attribute defects defectives spc", "CChart": "control chart attribute defects defectives spc",
+    "RunChart": "runs test randomness time order quality",
+    "IMR": "individuals moving range control chart spc shewhart nelson rules",
+    "XbarR": "control chart spc subgroup shewhart range",
+    "XbarS": "control chart spc subgroup shewhart stdev",
+    "PChart": "control chart attribute proportion defectives spc",
+    "NPChart": "control chart attribute count defectives spc",
+    "CChart": "control chart attribute defects poisson spc",
+    "UChart": "control chart attribute defects per unit spc",
     "Capability": "cpk ppk cp pp six sigma process capability specification",
-    "Pareto": "defects 80 20 ranking quality",
-    "Histogram": "distribution frequency bins",
+    "CapabilitySixpack": "sixpack capability spc normality cpk ppk",
+    "GageRR": "msa gage r&r repeatability reproducibility operators parts anova",
+    "Pareto": "defects 80 20 ranking quality cumulative",
+    "TimeSeriesPlot": "time series trend sequence",
+    "MovingAverage": "smoothing forecast moving average ma",
+    "ExpSmooth": "exponential smoothing forecast alpha",
+    "Acf": "autocorrelation lagsjung box time series",
+    "Histogram": "distribution frequency bins normal fit",
     "Boxplot": "box whisker quartile outlier",
-    "Scatter": "xy relationship plot",
+    "IndividualValue": "dotplot individual points group means",
+    "IntervalPlot": "confidence interval error bars group means",
+    "Scatter": "xy relationship plot regression groups",
     "LinePlot": "line chart trend xy",
-    "ProbPlot": "qq normal quantile",
+    "ProbPlot": "qq normal lognormal exponential quantile probability",
+    "BarChart": "bars counts categorical cluster stack",
+    "PieChart": "donut pie share proportion",
+    "MatrixPlot": "splom pairplot scatter matrix",
     "SampleSize": "power sample size effect",
+    "ColumnStats": "single column mean sum median min max",
     "tool:Calculator": "formula expression compute column math",
     "tool:Random": "simulate generate normal uniform sample",
     "tool:Pattern": "sequence index levels generate",
     "tool:ProbDist": "pdf cdf quantile inverse normal t chi binomial poisson",
     "tool:Standardize": "zscore normalize scale",
-    "tool:Sort": "order rows",
-    "tool:Stack": "reshape long unpivot",
+    "tool:Sort": "order rows ascending descending",
+    "tool:Stack": "reshape long melt",
+    "tool:Unstack": "split group wide pivot unstack",
+    "tool:Transpose": "flip rows columns transpose",
+    "tool:Subset": "filter where condition subset rows",
+    "tool:Recode": "code recode map replace categories",
+    "tool:CreateDOE": "create factorial design doe 2k experiment",
 }
 
 
@@ -49,16 +78,17 @@ class CommandPalette(QDialog):
         super().__init__(parent, Qt.WindowType.FramelessWindowHint | Qt.WindowType.Popup)
         self.commands = commands
         self.chosen = None
-        self.setFixedSize(600, 460)
-        self.setStyleSheet(f"QDialog {{ background: {pal.card}; border: 1px solid {pal.border}; border-radius: 12px; }}")
+        self.setObjectName("commandPalette")
+        self.setFixedSize(620, 470)
         v = QVBoxLayout(self)
         v.setContentsMargins(12, 12, 12, 12)
+        v.setSpacing(8)
         self.q = QLineEdit()
-        self.q.setPlaceholderText("Type a command or analysis…  (e.g. “t test”, “control”, “histogram”)")
-        self.q.setStyleSheet("font-size: 16px; padding: 8px;")
+        self.q.setObjectName("paletteSearch")
+        self.q.setPlaceholderText("Type a command, graph, or Minitab tool…  (e.g. “gage”, “sixpack”, “t test”, “doe”)")
         v.addWidget(self.q)
         self.list = QListWidget()
-        v.addWidget(self.list)
+        v.addWidget(self.list, 1)
         self.empty = QLabel("No matching commands")
         self.empty.setObjectName("muted")
         v.addWidget(self.empty)
@@ -69,7 +99,7 @@ class CommandPalette(QDialog):
         self.filter("")
         if parent is not None:
             g = parent.geometry()
-            self.move(g.x() + (g.width() - self.width()) // 2, g.y() + 90)
+            self.move(g.x() + (g.width() - self.width()) // 2, g.y() + 86)
 
     def filter(self, text):
         words = text.lower().split()
@@ -77,10 +107,9 @@ class CommandPalette(QDialog):
         for label, group, cid in self.commands:
             hay = f"{label} {group} {KEYWORDS.get(cid, '')}".lower()
             if all(w in hay for w in words):
-                it = QListWidgetItem(f"{label}")
+                it = QListWidgetItem(f"{label}    —    {group}")
                 it.setData(Qt.ItemDataRole.UserRole, cid)
                 it.setToolTip(group)
-                it.setText(f"{label}    —    {group}")
                 self.list.addItem(it)
         self.empty.setVisible(self.list.count() == 0)
         if self.list.count():

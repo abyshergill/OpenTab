@@ -227,3 +227,95 @@ def test_graph_export_and_palette(win, tmp_path):
     assert any("I-MR" in l for l in labels) and any("Xbar-R" in l for l in labels)
     pal.q.setText("zzzz nothing")
     assert pal.list.count() == 0 and not pal.empty.isHidden()
+
+
+
+def test_graph_style_editor_and_minitab_tools(win, tmp_path):
+    from opentab.analysis import run
+    from opentab.output import PlotSpec
+    from opentab.ui.graph_editor import GraphStyleDialog
+
+    p = Params.new(Kind.CapabilitySixpack)
+    p.a = [2]; p.lsl = "9.6"; p.usl = "10.4"; p.subgroup = 5
+    win.add_output(Kind.CapabilitySixpack.title, run(Kind.CapabilitySixpack, win.ws(), p))
+    card = win.session.cards[-1]
+    assert len(card.plot_canvases) >= 4
+    cv0 = card.plot_canvases[0]
+
+    dlg = GraphStyleDialog(win, cv0.spec, win.pal, sibling_count=len(card.plot_canvases))
+    dlg.preset_cb.setCurrentIndex(1)  # Minitab Classic
+    dlg.ed_title.setText("Custom Capability Title")
+    dlg.ed_sub.setText("Line 1 Qualification")
+    dlg.font_cb.setCurrentText("DejaVu Serif")
+    dlg.sp_tsize.setValue(14.0)
+    dlg._set_series_color(0, "#e11d48")
+    dlg.apply_all_cb.setChecked(True)
+    dlg.apply_to(cv0.spec, style_only=False)
+    for other in card.plot_canvases[1:]:
+        dlg.apply_to(other.spec, style_only=True)
+        other.refresh_plot()
+    cv0.refresh_plot()
+    assert cv0.spec.title == "Custom Capability Title"
+    assert cv0.spec.style.palette_name == "minitab"
+    assert card.plot_canvases[1].spec.style.font_family == "DejaVu Serif"
+
+    # Quick color scheme & reset on PlotCanvas
+    cv0._quick_scheme("vibrant")
+    assert cv0.spec.style.palette_name == "vibrant"
+    cv0.reset_style()
+    assert cv0.spec.style.palette_name == "theme"
+
+    # New Minitab Data & DOE tools
+    t = ToolDialog(win, "Unstack")
+    t.u_val.setCurrentIndex(2); t.u_sub.setCurrentIndex(0)
+    t._run_unstack()
+    assert any(c.name.startswith("Diameter_") for c in win.ws().cols)
+
+    t = ToolDialog(win, "Subset")
+    t.sub_expr.setText("Diameter > 10.0")
+    t._run_subset()
+    assert win.ws().name.endswith("(Subset)")
+
+    t = ToolDialog(win, "CreateDOE")
+    t._run_create_doe()
+    assert "StdOrder" in [c.name for c in win.ws().cols]
+
+
+
+def test_split_one_click_switching_and_nav_columns(win):
+    # Starts unsplit; columns list in navigator hidden by default
+    assert not win.split
+    assert not win.show_nav_columns
+
+    # 1. Click Left/Right split -> immediately splits Horizontally
+    win.tb_split_h.trigger()
+    assert win.split and not win.split_vertical
+    assert win.splitter.orientation() == Qt.Orientation.Horizontal
+    assert win.tb_split_h.isChecked() and not win.tb_split_v.isChecked()
+
+    # 2. Click Top/Bottom split -> switches directly in ONE click to Vertical (no double-click needed)
+    win.tb_split_v.trigger()
+    assert win.split and win.split_vertical
+    assert win.splitter.orientation() == Qt.Orientation.Vertical
+    assert win.tb_split_v.isChecked() and not win.tb_split_h.isChecked()
+
+    # 3. Click Left/Right split again -> switches directly back in ONE click to Horizontal
+    win.tb_split_h.trigger()
+    assert win.split and not win.split_vertical
+    assert win.splitter.orientation() == Qt.Orientation.Horizontal
+
+    # 4. Click active Left/Right split -> exits split view
+    win.tb_split_h.trigger()
+    assert not win.split
+    assert not win.tb_split_h.isChecked() and not win.tb_split_v.isChecked()
+
+    # 5. Hide / Show navigator and hide/unhide grid column
+    win.toggle_nav()
+    assert not win.nav.isVisible() and not win.tb_nav.isChecked()
+    win.toggle_nav()
+    assert win.nav.isVisible() and win.tb_nav.isChecked()
+
+    win.grid.hide_column(0)
+    assert win.grid.isColumnHidden(0) and win.grid.hidden_column_count() == 1
+    win.grid.show_all_columns()
+    assert win.grid.hidden_column_count() == 0

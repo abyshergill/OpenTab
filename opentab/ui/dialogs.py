@@ -1,13 +1,33 @@
-"""Generic analysis dialog: graph gallery → column picker + per-analysis options."""
+"""Generic analysis dialog: graph gallery → column picker + per-analysis Minitab options."""
 from __future__ import annotations
 
 import math
 
 from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter, QPen
-from PyQt6.QtWidgets import (QAbstractButton, QButtonGroup, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFrame,
-                             QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-                             QPushButton, QRadioButton, QScrollArea, QSpinBox, QStackedWidget, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (
+    QAbstractButton,
+    QButtonGroup,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDoubleSpinBox,
+    QFrame,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QPushButton,
+    QRadioButton,
+    QScrollArea,
+    QSpinBox,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
 from ..analysis import COL_STATS, Kind, Params, has_groups, slots
 from ..data import Worksheet
@@ -29,7 +49,7 @@ def draw_thumb(pt: QPainter, r: QRectF, kind: Kind, v: int, pal) -> None:
         return QPointF(r.left() + fx * r.width(), r.bottom() - fy * r.height())
 
     def col(i):
-        return QColor(pal.series[i % 8])
+        return QColor(pal.series[i % len(pal.series)])
 
     def dot(fx, fy, i, rad=3.0):
         pt.setPen(Qt.PenStyle.NoPen)
@@ -49,7 +69,7 @@ def draw_thumb(pt: QPainter, r: QRectF, kind: Kind, v: int, pal) -> None:
         c = col(i)
         if fill:
             f = QColor(c)
-            f.setAlphaF(0.7)
+            f.setAlphaF(0.72)
             pt.setBrush(f)
         else:
             pt.setBrush(Qt.BrushStyle.NoBrush)
@@ -86,7 +106,9 @@ def draw_thumb(pt: QPainter, r: QRectF, kind: Kind, v: int, pal) -> None:
         if v in (1, 3):
             poly([(0.05 + k / 20 * 0.9, 0.12 + 0.75 * math.exp(-((k / 20 - 0.5) * 3.2) ** 2)) for k in range(21)], 2, 1.8)
     elif kind in (K.Boxplot, K.IndividualValue, K.IntervalPlot):
-        items = {0: [(0.5, 0)], 1: [(0.2, 0), (0.5, 1), (0.8, 2)], 2: [(0.3, 0), (0.7, 1)]}.get(v, [(0.14, 0), (0.3, 1), (0.54, 0), (0.7, 1)])
+        items = {0: [(0.5, 0)], 1: [(0.2, 0), (0.5, 1), (0.8, 2)], 2: [(0.3, 0), (0.7, 1)]}.get(
+            v, [(0.14, 0), (0.3, 1), (0.54, 0), (0.7, 1)]
+        )
         for k, (x, s) in enumerate(items):
             w = 0.07 if len(items) > 2 else 0.1
             sh = 0.1 * ((k % 3) - 1)
@@ -132,7 +154,12 @@ def draw_thumb(pt: QPainter, r: QRectF, kind: Kind, v: int, pal) -> None:
     elif kind == K.MatrixPlot:
         for gx in range(2):
             for gy in range(2):
-                cell = QRectF(r.left() + gx * r.width() / 2 + 2, r.top() + gy * r.height() / 2 + 2, r.width() / 2 - 4, r.height() / 2 - 4)
+                cell = QRectF(
+                    r.left() + gx * r.width() / 2 + 2,
+                    r.top() + gy * r.height() / 2 + 2,
+                    r.width() / 2 - 4,
+                    r.height() / 2 - 4,
+                )
                 pt.setPen(QPen(QColor(pal.border), 1))
                 pt.setBrush(Qt.BrushStyle.NoBrush)
                 pt.drawRect(cell)
@@ -141,8 +168,14 @@ def draw_thumb(pt: QPainter, r: QRectF, kind: Kind, v: int, pal) -> None:
                     c = 1 if v == 1 and k % 2 == 1 else 0
                     pt.setPen(Qt.PenStyle.NoPen)
                     pt.setBrush(col(c))
-                    pt.drawEllipse(QPointF(cell.left() + (0.1 + 0.8 * f) * cell.width(),
-                                           cell.bottom() - (0.15 + 0.7 * ((f * 1.7 + gx * 0.3 + gy * 0.2) % 1.0)) * cell.height()), 2, 2)
+                    pt.drawEllipse(
+                        QPointF(
+                            cell.left() + (0.1 + 0.8 * f) * cell.width(),
+                            cell.bottom() - (0.15 + 0.7 * ((f * 1.7 + gx * 0.3 + gy * 0.2) % 1.0)) * cell.height(),
+                        ),
+                        2,
+                        2,
+                    )
 
 
 class ThumbButton(QAbstractButton):
@@ -150,7 +183,7 @@ class ThumbButton(QAbstractButton):
         super().__init__()
         self.kind, self.idx, self.name, self.pal, self.selected = kind, idx, name, pal, selected
         self.setToolTip(desc)
-        self.setFixedSize(QSize(178, 138))
+        self.setFixedSize(QSize(180, 140))
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
     def enterEvent(self, e):
@@ -170,7 +203,11 @@ class ThumbButton(QAbstractButton):
         p.drawRoundedRect(r, 10, 10)
         draw_thumb(p, QRectF(r.left() + 14, r.top() + 12, r.width() - 28, r.height() - 52), self.kind, self.idx, pal)
         p.setPen(QColor(pal.text))
-        p.drawText(QRectF(r.left() + 4, r.bottom() - 34, r.width() - 8, 30), Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.name)
+        p.drawText(
+            QRectF(r.left() + 4, r.bottom() - 34, r.width() - 8, 30),
+            Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+            self.name,
+        )
         p.end()
 
 
@@ -200,16 +237,17 @@ class AnalysisDialog(QDialog):
         self.stack.addWidget(self._gallery_page() if kind.variants else QWidget())
         self._build_form()
         self.stack.setCurrentIndex(0 if kind.variants else 1)
-        self.resize(820, 640) if not kind.variants else self.resize(640, 420)
+        self.resize(840, 650) if not kind.variants else self.resize(650, 430)
 
     # ------------------------------------------------------------------ gallery
     def _gallery_page(self):
         w = QWidget()
+        w.setObjectName("transparentHost")
         v = QVBoxLayout(w)
         t = QLabel(self.kind.title)
         t.setObjectName("h1")
         v.addWidget(t)
-        sub = QLabel("Choose a graph type")
+        sub = QLabel("Choose a graph layout")
         sub.setObjectName("muted")
         v.addWidget(sub)
         g = QGridLayout()
@@ -233,7 +271,7 @@ class AnalysisDialog(QDialog):
         self.active = 0
         self._build_form()
         self.stack.setCurrentIndex(1)
-        self.resize(820, 640)
+        self.resize(840, 650)
 
     def _back_to_gallery(self):
         old = self.stack.widget(0)
@@ -247,13 +285,15 @@ class AnalysisDialog(QDialog):
         showing_form = self.form is not None and self.stack.currentWidget() is self.form
         if self.form is not None:
             self.stack.removeWidget(self.form)
-            discard(self.form)  # safe even when called from one of its own widgets' signals
+            discard(self.form)
         self.form = QWidget()
+        self.form.setObjectName("transparentHost")
         self.stack.insertWidget(1, self.form)
         if showing_form:
             self.stack.setCurrentWidget(self.form)
         v = QVBoxLayout(self.form)
         v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(8)
         variants = self.kind.variants
         heading = self.kind.title if not variants else f"{self.kind.title} — {variants[self.p.variant][0]}"
         self.setWindowTitle(heading)
@@ -270,22 +310,26 @@ class AnalysisDialog(QDialog):
             self.active = 0
         if self.slots:
             row = QHBoxLayout()
+            row.setSpacing(12)
             left = QVBoxLayout()
             lab = QLabel(f"Columns in “{self.ws.name}”")
             lab.setObjectName("h2")
             left.addWidget(lab)
             self.collist = QListWidget()
-            self.collist.setMinimumHeight(220)
+            self.collist.setMinimumHeight(210)
+            # Connect ONLY itemClicked to toggle (prevents double-click from firing itemClicked + itemDoubleClicked and canceling out!)
             self.collist.itemClicked.connect(self._col_clicked)
-            self.collist.itemDoubleClicked.connect(self._col_clicked)
             left.addWidget(self.collist)
-            hint = QLabel("Click a box on the right, then click columns to fill it.")
+            hint = QLabel("Click a target box on the right, then click columns to add or remove them.")
             hint.setObjectName("muted")
+            hint.setWordWrap(True)
             left.addWidget(hint)
             row.addLayout(left, 1)
+
             self.slot_box = QVBoxLayout()
-            self.slot_box.setSpacing(6)
+            self.slot_box.setSpacing(7)
             sw = QWidget()
+            sw.setObjectName("slotScrollContent")
             sw.setLayout(self.slot_box)
             sc = QScrollArea()
             sc.setWidgetResizable(True)
@@ -296,12 +340,14 @@ class AnalysisDialog(QDialog):
 
         grp = QGroupBox("Options")
         self.opt_layout = QVBoxLayout(grp)
+        self.opt_layout.setSpacing(6)
         self._build_options()
         v.addWidget(grp)
 
         self.err = QFrame()
         self.err.setObjectName("error")
         el = QHBoxLayout(self.err)
+        el.setContentsMargins(10, 7, 10, 7)
         self.err_label = QLabel("")
         self.err_label.setWordWrap(True)
         el.addWidget(self.err_label)
@@ -337,9 +383,12 @@ class AnalysisDialog(QDialog):
 
     # ------------------------------------------------------------------ slots
     def _get(self, w):
-        if w == "a": return list(self.p.a)
-        if w == "b": return list(self.p.b)
-        if w == "c": return [] if self.p.c is None else [self.p.c]
+        if w == "a":
+            return list(self.p.a)
+        if w == "b":
+            return list(self.p.b)
+        if w == "c":
+            return [] if self.p.c is None else [self.p.c]
         return [] if self.p.d is None else [self.p.d]
 
     def _add(self, w, idx, multi):
@@ -368,24 +417,29 @@ class AnalysisDialog(QDialog):
             f.setCursor(Qt.CursorShape.PointingHandCursor)
             fl = QVBoxLayout(f)
             fl.setContentsMargins(10, 8, 10, 8)
+            fl.setSpacing(5)
             lab = QLabel(s.label)
             lab.setWordWrap(True)
-            lab.setStyleSheet(f"font-size: 11.5px; font-weight: 700; color: {self.pal.accent if si == self.active else self.pal.muted};")
+            lab.setObjectName("slotTitleActive" if si == self.active else "slotTitle")
             fl.addWidget(lab)
             sel = self._get(s.which)
             if not sel:
                 e = QLabel("click columns on the left")
-                e.setStyleSheet(f"font-style: italic; color: {self.pal.muted};")
+                e.setObjectName("slotEmpty")
                 fl.addWidget(e)
-            chips = QHBoxLayout()
-            chips.setSpacing(4)
-            for idx in sel:
-                b = QPushButton(f"{self.ws.col_label(idx)}  ✕")
-                b.setObjectName("chip")
-                b.clicked.connect(lambda _=False, w=s.which, i=idx: (self._remove(w, i), self._refresh_slots()))
-                chips.addWidget(b)
-            chips.addStretch(1)
-            fl.addLayout(chips)
+            else:
+                grid = QGridLayout()
+                grid.setSpacing(5)
+                for ci, idx in enumerate(sel):
+                    b = QPushButton(f"{self.ws.col_label(idx)}  ✕")
+                    b.setObjectName("chip")
+                    b.setCursor(Qt.CursorShape.PointingHandCursor)
+                    b.clicked.connect(lambda _=False, w=s.which, i=idx: (self._remove(w, i), self._refresh_slots()))
+                    grid.addWidget(b, ci // 3, ci % 3)
+                hwrap = QHBoxLayout()
+                hwrap.addLayout(grid)
+                hwrap.addStretch(1)
+                fl.addLayout(hwrap)
             f.mousePressEvent = lambda e, si=si: self._activate(si)
             self.slot_box.addWidget(f)
         self.slot_box.addStretch(1)
@@ -403,13 +457,16 @@ class AnalysisDialog(QDialog):
             self.collist.addItem("This worksheet has no columns.")
         for i, c in enumerate(self.ws.cols):
             ok = (not s.numeric) or c.numeric
+            # Keep exact format expected by UI & tests: "123   Name" / "123   Name   ✓"
             item = QListWidgetItem(f"{'123' if c.numeric else 'abc'}   {c.name}{'   ✓' if i in taken else ''}")
             item.setData(Qt.ItemDataRole.UserRole, i)
             if not ok:
                 item.setFlags(Qt.ItemFlag.NoItemFlags)
-                item.setToolTip("This box needs a numeric column")
-            elif i in taken:
-                item.setForeground(QColor(self.pal.accent))
+                item.setToolTip(f"C{i + 1}-T ({c.name}) is text — this field requires a numeric column")
+            else:
+                item.setToolTip(f"C{i + 1}{'' if c.numeric else '-T'}  ·  {c.used_len()} rows")
+                if i in taken:
+                    item.setForeground(QColor(self.pal.accent))
             self.collist.addItem(item)
 
     def _col_clicked(self, item):
@@ -433,11 +490,13 @@ class AnalysisDialog(QDialog):
         self._build_form()
 
     # ------------------------------------------------------------------ option widgets
-    def _row(self, label, w):
+    def _row(self, label, w, extra=None):
         r = QHBoxLayout()
         if label:
             r.addWidget(QLabel(label))
         r.addWidget(w)
+        if extra is not None:
+            r.addWidget(extra)
         r.addStretch(1)
         self.opt_layout.addLayout(r)
         return w
@@ -448,7 +507,7 @@ class AnalysisDialog(QDialog):
         sb.setDecimals(decimals)
         sb.setSingleStep(step)
         sb.setValue(float(getattr(self.p, attr)))
-        sb.setMinimumWidth(110)
+        sb.setMinimumWidth(115)
         sb.valueChanged.connect(lambda v: setattr(self.p, attr, v))
         return self._row(label, sb)
 
@@ -456,6 +515,7 @@ class AnalysisDialog(QDialog):
         sb = QSpinBox()
         sb.setRange(lo, hi)
         sb.setValue(int(getattr(self.p, attr)))
+        sb.setMinimumWidth(95)
         sb.valueChanged.connect(lambda v: setattr(self.p, attr, v))
         return self._row(label, sb)
 
@@ -471,6 +531,7 @@ class AnalysisDialog(QDialog):
             setattr(self.p, attr, on)
             if reslot:
                 self._reslot()
+
         cb.toggled.connect(changed)
         self.opt_layout.addWidget(cb)
 
@@ -487,6 +548,7 @@ class AnalysisDialog(QDialog):
             setattr(self.p, attr, options[i][1])
             if reslot:
                 self._reslot()
+
         cb.currentIndexChanged.connect(changed)
         return self._row(label, cb)
 
@@ -505,22 +567,29 @@ class AnalysisDialog(QDialog):
                     setattr(self.p, attr, val)
                     if reslot:
                         self._reslot()
+
             rb.toggled.connect(toggled)
             r.addWidget(rb)
         r.addStretch(1)
         self.opt_layout.addLayout(r)
 
-    def _text(self, label, attr, width=110):
+    def _text(self, label, attr, width=115, placeholder=""):
         le = QLineEdit(str(getattr(self.p, attr)))
         le.setFixedWidth(width)
+        if placeholder:
+            le.setPlaceholderText(placeholder)
         le.textChanged.connect(lambda t: setattr(self.p, attr, t))
         return self._row(label, le)
 
     def _alt(self):
-        self._combo("Alternative hypothesis", "alt", [("not equal (two-sided)", "two"), ("less than", "less"), ("greater than", "greater")])
+        self._combo(
+            "Alternative hypothesis",
+            "alt",
+            [("not equal (two-sided)", "two"), ("less than", "less"), ("greater than", "greater")],
+        )
 
-    def _none(self):
-        l = QLabel("No additional options.")
+    def _none(self, hint="Tip: after creating a graph, double-click it in Session to customize colors & fonts."):
+        l = QLabel(hint)
         l.setObjectName("muted")
         self.opt_layout.addWidget(l)
 
@@ -528,58 +597,135 @@ class AnalysisDialog(QDialog):
         k, p = self.kind, self.p
         if k == K.Descriptive:
             self._check("Show histogram with fitted normal curve", "flag1")
-        elif k in (K.Tally, K.Covariance, K.KruskalWallis, K.RunChart, K.IMR, K.CChart, K.Pareto, K.TimeSeriesPlot,
-                   K.LinePlot, K.Boxplot, K.IndividualValue, K.MatrixPlot, K.PieChart):
+        elif k in (K.Tally, K.Covariance, K.KruskalWallis, K.RunChart, K.CChart, K.Pareto):
+            self._none("No additional parameters required.")
+        elif k in (K.TimeSeriesPlot, K.LinePlot, K.Boxplot, K.IndividualValue, K.MatrixPlot, K.PieChart):
             self._none()
+        elif k == K.OneSampleZ:
+            self._num("Known standard deviation (σ)", "sigma", 1e-9, 1e12, 0.1, 6)
+            self._num("Hypothesized mean (μ₀)", "mu0")
+            self._alt()
+            self._conf()
         elif k == K.OneSampleT:
-            self._num("Hypothesized mean", "mu0"); self._alt(); self._conf()
+            self._num("Hypothesized mean", "mu0")
+            self._alt()
+            self._conf()
         elif k in (K.TwoSampleT, K.MannWhitney):
             self._check("Both samples are in one column (with a subscripts column)", "stacked", reslot=True)
             if k == K.TwoSampleT:
                 self._num("Hypothesized difference", "mu0")
                 self._check("Assume equal variances (pooled t test)", "equal_var")
-            self._alt(); self._conf()
+            self._alt()
+            self._conf()
         elif k == K.PairedT:
-            self._num("Hypothesized mean difference", "mu0"); self._alt(); self._conf()
+            self._num("Hypothesized mean difference", "mu0")
+            self._alt()
+            self._conf()
         elif k == K.OneProp:
-            self._num("Number of events", "events1", 0, 1e9, 1, 0); self._num("Number of trials", "trials1", 1, 1e9, 1, 0)
-            self._num("Hypothesized proportion", "p0", 0.0001, 0.9999, 0.05, 4); self._alt(); self._conf()
+            self._num("Number of events", "events1", 0, 1e9, 1, 0)
+            self._num("Number of trials", "trials1", 1, 1e9, 1, 0)
+            self._num("Hypothesized proportion", "p0", 0.0001, 0.9999, 0.05, 4)
+            self._alt()
+            self._conf()
         elif k == K.TwoProp:
-            self._num("Events (sample 1)", "events1", 0, 1e9, 1, 0); self._num("Trials (sample 1)", "trials1", 1, 1e9, 1, 0)
-            self._num("Events (sample 2)", "events2", 0, 1e9, 1, 0); self._num("Trials (sample 2)", "trials2", 1, 1e9, 1, 0)
-            self._num("Hypothesized difference", "mu0", -1, 1, 0.05, 4); self._alt(); self._conf()
+            r1 = QHBoxLayout()
+            s_e1 = QDoubleSpinBox(); s_e1.setRange(0, 1e9); s_e1.setDecimals(0); s_e1.setValue(p.events1); s_e1.valueChanged.connect(lambda v: setattr(p, "events1", v))
+            s_t1 = QDoubleSpinBox(); s_t1.setRange(1, 1e9); s_t1.setDecimals(0); s_t1.setValue(p.trials1); s_t1.valueChanged.connect(lambda v: setattr(p, "trials1", v))
+            r1.addWidget(QLabel("Sample 1 — Events:")); r1.addWidget(s_e1); r1.addSpacing(12); r1.addWidget(QLabel("Trials:")); r1.addWidget(s_t1); r1.addStretch(1)
+            self.opt_layout.addLayout(r1)
+            r2 = QHBoxLayout()
+            s_e2 = QDoubleSpinBox(); s_e2.setRange(0, 1e9); s_e2.setDecimals(0); s_e2.setValue(p.events2); s_e2.valueChanged.connect(lambda v: setattr(p, "events2", v))
+            s_t2 = QDoubleSpinBox(); s_t2.setRange(1, 1e9); s_t2.setDecimals(0); s_t2.setValue(p.trials2); s_t2.valueChanged.connect(lambda v: setattr(p, "trials2", v))
+            r2.addWidget(QLabel("Sample 2 — Events:")); r2.addWidget(s_e2); r2.addSpacing(12); r2.addWidget(QLabel("Trials:")); r2.addWidget(s_t2); r2.addStretch(1)
+            self.opt_layout.addLayout(r2)
+            self._num("Hypothesized difference", "mu0", -1, 1, 0.05, 4)
+            self._alt()
+            self._conf()
         elif k == K.Correlation:
-            self._check("Use Spearman rank correlation", "flag1"); self._conf()
+            self._check("Use Spearman rank correlation", "flag1")
+            self._conf()
+        elif k == K.OutlierTest:
+            self._num("Significance level α", "alpha", 0.001, 0.25, 0.01, 3)
+            self._combo(
+                "Alternative hypothesis",
+                "alt",
+                [
+                    ("Smallest or largest data value is an outlier (two-sided)", "two"),
+                    ("Smallest data value is an outlier", "less"),
+                    ("Largest data value is an outlier", "greater"),
+                ],
+            )
         elif k in (K.Normality, K.Variances, K.OneWayAnova):
             self._conf()
             if k == K.OneWayAnova:
-                self._combo("Pairwise comparisons", "comparison", [("Tukey", "Tukey"), ("Fisher (LSD)", "Fisher"),
-                                                                   ("Bonferroni", "Bonferroni"), ("None", "None")])
+                self._combo(
+                    "Pairwise comparisons",
+                    "comparison",
+                    [("Tukey", "Tukey"), ("Fisher (LSD)", "Fisher"), ("Bonferroni", "Bonferroni"), ("None", "None")],
+                )
         elif k == K.ChiSquare:
             self._check("Data are already a table of counts (one column per category)", "flag1", reslot=True)
         elif k == K.Regression:
-            self._check("Fit intercept", "flag1"); self._check("Show residual plots", "flag2"); self._conf()
+            self._check("Fit intercept", "flag1")
+            self._check("Show 4-in-1 residual diagnostic plots", "flag2")
+            self._conf()
         elif k == K.FittedLine:
             p.flag1 = True
-            self._combo("Type of model", "degree", [(n, i + 1) for i, n in enumerate(["Linear", "Quadratic", "Cubic", "Quartic", "Quintic"])])
-            self._check("Show residual plots", "flag2"); self._conf("Confidence level (bands)")
+            self._combo(
+                "Type of model",
+                "degree",
+                [(n, i + 1) for i, n in enumerate(["Linear", "Quadratic", "Cubic", "Quartic", "Quintic"])],
+            )
+            self._check("Show residual plots", "flag2")
+            self._conf("Confidence level (bands)")
         elif k == K.TwoWayAnova:
-            self._check("Include interaction term", "flag1"); self._check("Show residual plots", "flag2"); self._conf()
+            self._check("Include interaction term", "flag1")
+            self._check("Show residual plots", "flag2")
+            self._conf()
+        elif k == K.FactorialAnova:
+            self._check("Include all 2-way factor interactions", "flag1")
+            self._conf("Confidence level (Pareto α = 1 − conf)")
+        elif k == K.PCA:
+            self._radios("Matrix type:", "flag1", [("Correlation (standardized)", True), ("Covariance (raw units)", False)])
+        elif k == K.WeibullAnalysis:
+            self._none("Fits 2-parameter Weibull (MLE shape β, scale η, MTTF, B10/B50/B90 percentiles, probability & survival plots).")
         elif k == K.Wilcoxon:
-            self._num("Hypothesized median", "mu0"); self._alt(); self._conf()
+            self._num("Hypothesized median", "mu0")
+            self._alt()
+            self._conf()
+        elif k == K.IMR:
+            self._check("Perform all 8 Minitab / Nelson special-cause tests (uncheck for Rule 1 ±3σ only)", "flag2")
         elif k in (K.XbarR, K.XbarS):
             self._int("Subgroup size (single-column input)", "subgroup", 2, 25)
+            self._check("Perform all 8 Minitab / Nelson special-cause tests on Xbar chart", "flag2")
             l = QLabel("If you select several columns, each row is treated as one subgroup.")
             l.setObjectName("muted")
             self.opt_layout.addWidget(l)
-        elif k == K.PChart:
-            self._int("Constant subgroup size (if no size column)", "subgroup", 1, 100000)
-        elif k == K.Capability:
-            self._text("Lower spec (LSL)", "lsl"); self._text("Target", "target"); self._text("Upper spec (USL)", "usl")
-            self._int("Subgroup size (1 = use moving range)", "subgroup", 1, 25)
-            self._int("Histogram bins (0 = auto)", "bins", 0, 60)
+        elif k in (K.PChart, K.NPChart):
+            self._int("Constant subgroup size (used when no subgroup size column is selected)", "subgroup", 1, 100000)
+        elif k == K.UChart:
+            self._int("Constant inspection units per subgroup (if no unit size column)", "subgroup", 1, 100000)
+        elif k in (K.Capability, K.CapabilitySixpack):
+            spec_row = QHBoxLayout()
+            for lbl, attr, ph in (("Lower spec (LSL):", "lsl", "optional"), ("Target:", "target", "optional"), ("Upper spec (USL):", "usl", "optional")):
+                spec_row.addWidget(QLabel(lbl))
+                le = QLineEdit(str(getattr(p, attr)))
+                le.setFixedWidth(88)
+                le.setPlaceholderText(ph)
+                le.textChanged.connect(lambda t, a=attr: setattr(p, a, t))
+                spec_row.addWidget(le)
+                spec_row.addSpacing(8)
+            spec_row.addStretch(1)
+            self.opt_layout.addLayout(spec_row)
+            self._int("Subgroup size (1 = Individuals moving range)", "subgroup", 1, 25)
+            if k == K.Capability:
+                self._int("Histogram bins (0 = auto)", "bins", 0, 60)
+        elif k == K.GageRR:
+            self._text("Process tolerance (USL − LSL, optional)", "tolerance", width=120, placeholder="e.g. 0.8")
+            self._check("Pool Part*Operator interaction into Repeatability when p > 0.25 (Minitab standard)", "flag2")
         elif k == K.MovingAverage:
-            self._int("MA length", "window", 2, 60); self._check("Center the moving averages", "flag1")
+            self._int("MA length", "window", 2, 60)
+            self._check("Center the moving averages", "flag1")
         elif k == K.ExpSmooth:
             self._num("Smoothing constant α", "alpha", 0.01, 1.0, 0.05, 3)
         elif k == K.Acf:
@@ -590,7 +736,12 @@ class AnalysisDialog(QDialog):
             else:
                 self._none()
         elif k == K.BarChart:
-            self._radios("Bars represent", "bars_fn", [("Counts of unique values", False), ("A function of a variable", True)], reslot=True)
+            self._radios(
+                "Bars represent",
+                "bars_fn",
+                [("Counts of unique values", False), ("A function of a variable", True)],
+                reslot=True,
+            )
             if p.bars_fn:
                 self._combo("Function", "stat", [(s, s) for s in COL_STATS])
         elif k == K.Histogram:
@@ -610,4 +761,5 @@ class AnalysisDialog(QDialog):
                 self._num("Target power (0–1)", "power", 0.01, 0.9999, 0.05, 4)
             else:
                 self._num("Sample size (per group)", "nsample", 2, 1e6, 1, 0)
-            self._alt(); self._conf("Confidence level (1 − α)")
+            self._alt()
+            self._conf("Confidence level (1 − α)")
