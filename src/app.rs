@@ -648,7 +648,9 @@ impl App {
             ui.add_space(18.0);
             let mut cmd = None;
             ui.horizontal(|ui| {
-                ui.add_space((ui.available_width() - 520.0).max(0.0) / 2.0);
+                // Centre the row from its real width (3 buttons + 2 gaps) so it stays centred at any window size.
+                let row_w = 160.0 + 140.0 + 140.0 + 2.0 * ui.spacing().item_spacing.x;
+                ui.add_space((ui.available_width() - row_w).max(0.0) / 2.0);
                 if ui.add(egui::Button::new(RichText::new("Load sample data").strong().color(Color32::WHITE)).fill(pal.accent).min_size(Vec2::new(160.0, 36.0))).clicked() { cmd = Some(Cmd::LoadSample); }
                 if ui.add(egui::Button::new("Import CSV…").min_size(Vec2::new(140.0, 36.0))).clicked() { cmd = Some(Cmd::ImportCsv); }
                 if ui.add(egui::Button::new("Open project…").min_size(Vec2::new(140.0, 36.0))).clicked() { cmd = Some(Cmd::OpenProject); }
@@ -657,7 +659,9 @@ impl App {
             ui.label(RichText::new("QUICK START").size(11.0).strong().color(pal.muted));
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.add_space((ui.available_width() - 760.0).max(0.0) / 2.0);
+                // 5 cards: 130 content + 2×12 margin + 2×1 stroke each, plus 4 gaps.
+                let row_w = 5.0 * (130.0 + 24.0 + 2.0) + 4.0 * ui.spacing().item_spacing.x;
+                ui.add_space((ui.available_width() - row_w).max(0.0) / 2.0);
                 for (k, t, d) in [(Kind::Descriptive, "Descriptive Stats", "Summarize your data"), (Kind::TwoSampleT, "2-Sample t", "Compare two groups"), (Kind::Regression, "Regression", "Model relationships"), (Kind::IMR, "I-MR Chart", "Monitor a process"), (Kind::Capability, "Capability", "Cp, Cpk, Ppk")] {
                     let r = egui::Frame::new().fill(pal.card).corner_radius(12).inner_margin(12).stroke(Stroke::new(1.0, pal.border)).show(ui, |ui| {
                         ui.vertical(|ui| {
