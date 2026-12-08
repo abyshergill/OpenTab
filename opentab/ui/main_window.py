@@ -6,7 +6,7 @@ import traceback
 from pathlib import Path
 
 from PyQt6.QtCore import QSize, Qt
-from PyQt6.QtGui import QAction, QIcon, QKeySequence
+from PyQt6.QtGui import QAction, QGuiApplication, QIcon, QKeySequence
 from PyQt6.QtWidgets import (
     QApplication,
     QDialog,
@@ -49,7 +49,12 @@ from ..data import (
 )
 from ..theme import DARK, LIGHT, build_qpalette, stylesheet
 from .common import History, app_pixmap, clear_layout, discard, icon
+from ..mcp_server import DesktopBridgeServer, OpenTabEngine, build_client_configs, load_ai_settings
+from ..assistant_workflows import ASSISTANT_MENU_STRUCTURE, ASSISTANT_TOPICS
+from .assistant import AssistantDialog
 from .dialogs import AnalysisDialog
+from .mcp_dialog import AIMcpDialog, QtMainThreadInvoker
+from .extensions import Extensions
 from .grid import Grid
 from .palette import CommandPalette
 from .session import SessionView
@@ -70,6 +75,8 @@ ACTIONS = [
     ("Split view: Top / Bottom (Session + Worksheet)", "act:split_v"),
     ("Split view: Left / Right (Session + Worksheet)", "act:split_h"),
     ("Show / Hide project navigator", "act:nav"),
+    ("AI & MCP Integration Hub (Claude / Codex)…", "act:mcp"),
+    ("Toggle Live Desktop AI / MCP Bridge", "act:mcp_toggle"),
     ("Undo", "act:undo"),
     ("Redo", "act:redo"),
     ("Clear session output", "act:clear"),
@@ -77,13 +84,14 @@ ACTIONS = [
 ]
 
 SHORTCUTS = [
-    ("Ctrl/⌘+K", "Command palette (fuzzy search all 52 analyses & tools)"),
+    ("Ctrl/⌘+K", "Command palette (fuzzy search all 54 analyses, Assistant workflows & tools)"),
     ("Ctrl/⌘+E", "Repeat last analysis or tool dialog (Minitab shortcut)"),
     ("Ctrl/⌘+S · Ctrl/⌘+O", "Save / open OpenTab project (.otp)"),
     ("Ctrl/⌘+N", "New worksheet"),
     ("Ctrl/⌘+Z · Ctrl/⌘+Shift+Z", "Undo / redo"),
     ("Ctrl/⌘+Shift+L", "Switch split orientation (Top/Bottom vs Left/Right)"),
     ("Ctrl/⌘+B", "Show / hide project navigator panel"),
+    ("Ctrl/⌘+Shift+M", "Open AI & MCP Integration Hub (Claude Code, Claude Desktop, Codex)"),
     ("Arrow keys, Tab", "Move in the worksheet (Shift extends selection)"),
     ("Type · Enter · F2", "Edit cell ('*' enters a missing numeric value)"),
     ("Ctrl/⌘+C · X · V", "Copy / cut / paste cells (Excel & Minitab TSV compatible)"),
@@ -94,7 +102,7 @@ SHORTCUTS = [
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, demo=False, light=False, split=False, sheet_view=False):
+    def __init__(self, demo=False, light=False, split=False, sheet_view=False, bridge=False, bridge_port=0):
         super().__init__()
         self.project = Project.new_empty()
         self.sheet = 0
@@ -121,6 +129,9 @@ class MainWindow(QMainWindow):
         self.session = SessionView(self.notify)
         self.session.command.connect(self._welcome_command)
         self.session.changed_entries = self.refresh_nav
+        self._mcp_invoker = QtMainThreadInvoker(self)
+        self.mcp_engine = OpenTabEngine(win=self)
+        self.mcp_bridge = DesktopBridgeServer(self._mcp_invoker.invoke)
         self.grid = Grid(self)
         self.grid.selection_stats.connect(self._sel_stats)
         self.grid.changed.connect(self._grid_changed)
@@ -139,6 +150,9 @@ class MainWindow(QMainWindow):
         if sheet_view:
             self.view = "sheet"
         self.refresh_all()
+        ai_cfg = load_ai_settings()
+        if bridge or ai_cfg.get("auto_start_bridge", False):
+            self.start_mcp_bridge(bridge_port or int(ai_cfg.get("bridge_port", 8765)))
 
     # ================================================================================== state helpers
     def ws(self) -> Worksheet:
@@ -193,6 +207,9 @@ class MainWindow(QMainWindow):
 
     def _build_menus(self):
         mb = self.menuBar()
+        # Keep the menu bar inside the window on macOS too (Qt otherwise moves it
+        # into the system menu bar at the top of the screen).
+        mb.setNativeMenuBar(False)
         f = mb.addMenu("&File")
         self._act(f, "New worksheet", self.new_sheet, "Ctrl+N")
         self._act(f, "Open project…", self.open_project, "Ctrl+O")
@@ -218,12 +235,14 @@ class MainWindow(QMainWindow):
         self._act(e, "Copy cells", self.grid.copy)
         self._act(e, "Cut cells", lambda: (self.grid.copy(), self.grid.clear_selection()))
         self._act(e, "Paste cells", self.grid.paste)
+        self._act(e, "Paste with column headings…", lambda: self.grid.paste(True))
         self._act(e, "Fill down selected cells", self.grid.fill_down_selection, "Ctrl+D")
         self._act(e, "Clear selected cells", self.grid.clear_selection)
         e.addSeparator()
         self._act(e, "Clear session output", self.clear_session)
 
         d = mb.addMenu("&Data")
+        self._act(d, "Use first data row as column headings…", self.grid.promote)
         for t in ("Subset", "Sort", "Stack", "Unstack", "Transpose", "Recode", "Standardize", "Pattern"):
             self._act(d, TOOLS[t][0], lambda t=t: self.open_tool(t))
 
@@ -255,6 +274,15 @@ class MainWindow(QMainWindow):
         self._kind_menu(q.addMenu("Control Charts"), A.CONTROL)
         self._kind_menu(q, A.QUALITY)
 
+        ai = mb.addMenu("&AI / MCP")
+        self._act(ai, "AI && MCP Integration Hub (Claude / Codex)…", self.open_mcp_dialog, "Ctrl+Shift+M")
+        self.mcp_act = self._act(ai, "Live Desktop AI Bridge (localhost)", self.toggle_mcp_bridge)
+        self.mcp_act.setCheckable(True)
+        ai.addSeparator()
+        self._act(ai, "Copy Claude Code MCP command", lambda: self._copy_ai_snippet("claude_code"))
+        self._act(ai, "Copy Claude Desktop JSON config", lambda: self._copy_ai_snippet("claude_desktop"))
+        self._act(ai, "Copy OpenAI Codex MCP config", lambda: self._copy_ai_snippet("codex"))
+
         v = mb.addMenu("&View")
         self.theme_act = self._act(v, "Switch to light theme", self.toggle_theme)
         v.addSeparator()
@@ -276,6 +304,20 @@ class MainWindow(QMainWindow):
         self._act(v, "Zoom out", lambda: self.set_zoom(self.zoom - 0.1), "Ctrl+-")
         self._act(v, "Actual size", lambda: self.set_zoom(1.0), "Ctrl+0")
 
+        asst = mb.addMenu("&Assistant")
+        for entry in ASSISTANT_MENU_STRUCTURE:
+            if entry == "separator":
+                asst.addSeparator()
+            elif isinstance(entry, tuple) and entry[0].startswith("submenu:"):
+                sub_title = entry[0].split(":", 1)[1]
+                sub_m = asst.addMenu(sub_title)
+                for sub_key, sub_lbl in entry[1]:
+                    self._act(sub_m, sub_lbl, lambda k=sub_key: self.open_assistant(k))
+            else:
+                key, lbl = entry
+                self._act(asst, lbl, lambda k=key: self.open_assistant(k))
+
+        self.extensions = Extensions(self, mb)
         h = mb.addMenu("&Help")
         self._act(h, "Command palette…", self.open_palette, "Ctrl+K")
         self._act(h, "Keyboard shortcuts", self.show_shortcuts)
@@ -324,6 +366,8 @@ class MainWindow(QMainWindow):
         self.search_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.search_btn.clicked.connect(self.open_palette)
         tb.addWidget(self.search_btn)
+        self.tb_ai = add("ai", "AI & MCP Integration — Claude Code / Claude Desktop / Codex (Ctrl+Shift+M)", self.open_mcp_dialog)
+        self.tb_ai.setCheckable(True)
         self.tb_nav = add("sidebar", "Show / hide project navigator (Ctrl+B)", self.toggle_nav)
         self.tb_nav.setCheckable(True)
         self.tb_nav.setChecked(True)
@@ -424,8 +468,15 @@ class MainWindow(QMainWindow):
         sb.addWidget(self.status_label, 1)
         self.sel_label = QLabel("")
         self.info_label = QLabel("")
+        self.ai_status_btn = QPushButton("AI Bridge: Off")
+        self.ai_status_btn.setObjectName("flat")
+        self.ai_status_btn.setProperty("muted", "true")
+        self.ai_status_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.ai_status_btn.setToolTip("Click to configure Claude Code, Claude Desktop, or Codex MCP integration (Ctrl+Shift+M)")
+        self.ai_status_btn.clicked.connect(self.open_mcp_dialog)
         sb.addPermanentWidget(self.sel_label)
         sb.addPermanentWidget(self.info_label)
+        sb.addPermanentWidget(self.ai_status_btn)
 
     # ================================================================================== theme / view
     def apply_theme(self):
@@ -462,6 +513,7 @@ class MainWindow(QMainWindow):
         self.apply_theme()
         self.grid.verticalHeader().setDefaultSectionSize(int(25 * self.zoom))
         self.grid.horizontalHeader().setDefaultSectionSize(int(112 * self.zoom))
+        self.grid.horizontalHeader().setMinimumHeight(max(46, int(round(50 * self.zoom))))
 
     def set_split_mode(self, mode: str):
         """Switch directly to 'vertical' (Top/Bottom) or 'horizontal' (Left/Right) in 1 click, or unsplit if already in that mode."""
@@ -641,7 +693,8 @@ class MainWindow(QMainWindow):
             v.addLayout(hdr)
             for i, c in enumerate(ws.cols):
                 n = c.used_len()
-                tag = f"C{i + 1}" if c.numeric else f"C{i + 1}-T"
+                tag = ws.col_tag(i)
+                cname = ws.custom_col_name(i)
                 tip = None
                 if c.numeric and n:
                     x = ws.nums(i)
@@ -652,7 +705,7 @@ class MainWindow(QMainWindow):
                             f"StDev = {fmt_num(S.sd(x)) if len(x) > 1 else '*'}\n"
                             f"Min = {fmt_num(min(x))}   Max = {fmt_num(max(x))}"
                         )
-                navbtn(f"{tag}   {c.name}", lambda i=i: self._goto_column(i), tip=tip, right=str(n))
+                navbtn(cname or tag, lambda i=i: self._goto_column(i), tip=tip, right=str(n))
 
         section("SESSION OUTPUT")
         entries = self.session.entries
@@ -686,6 +739,7 @@ class MainWindow(QMainWindow):
                 return
             self.push_history()
             self.ws().set_column(self.ws().cols[col_idx].name, True, vals)
+            self.extensions.record("calculate",self.ws().cols[col_idx].name,txt[1:])
             self.sheet_changed()
             self.notify(f"Computed formula into {self.ws().cols[col_idx].name}")
             return
@@ -744,6 +798,7 @@ class MainWindow(QMainWindow):
             out += [(k.title, g, k.value) for k in kinds]
         out.append((Kind.SampleSize.title, "Power & Sample Size", Kind.SampleSize.value))
         out.append((Kind.ColumnStats.title, "Calc", Kind.ColumnStats.value))
+        out += [(t.menu_title.rstrip("…"), "Assistant", f"assistant:{k}") for k, t in ASSISTANT_TOPICS.items()]
         out += [(TOOLS[t][0], "Calc / Data / DOE", f"tool:{t}") for t in TOOL_ORDER]
         out += [(n, "Action", c) for n, c in ACTIONS]
         return out
@@ -751,6 +806,8 @@ class MainWindow(QMainWindow):
     def execute(self, cid: str):
         if cid.startswith("tool:"):
             self.open_tool(cid[5:])
+        elif cid.startswith("assistant:"):
+            self.open_assistant(cid.split(":", 1)[1])
         elif cid.startswith("act:"):
             {
                 "sample": self.load_sample,
@@ -769,6 +826,8 @@ class MainWindow(QMainWindow):
                 "split_h": lambda: self.set_split_mode("horizontal"),
                 "split_orient": self.toggle_split_orientation,
                 "nav": self.toggle_nav,
+                "mcp": self.open_mcp_dialog,
+                "mcp_toggle": self.toggle_mcp_bridge,
                 "undo": self.undo,
                 "redo": self.redo,
                 "clear": self.clear_session,
@@ -795,6 +854,8 @@ class MainWindow(QMainWindow):
         ctype, key = self.last_command
         if ctype == "analysis":
             self.open_analysis(key)
+        elif ctype == "assistant":
+            self.open_assistant(key)
         else:
             self.open_tool(key)
 
@@ -825,6 +886,10 @@ class MainWindow(QMainWindow):
     def open_tool(self, key):
         self.last_command = ("tool", key)
         ToolDialog(self, key).exec()
+
+    def open_assistant(self, topic_key: str):
+        self.last_command = ("assistant", topic_key)
+        AssistantDialog(self, topic_key).exec()
 
     def run_demo(self):
         ws = self.ws()
@@ -1050,3 +1115,58 @@ class MainWindow(QMainWindow):
         l = QLabel()
         l.setPixmap(app_pixmap(size))
         return l
+
+    # ================================================================================== AI / MCP bridge
+    def _sync_mcp_indicators(self):
+        on = self.mcp_bridge.running
+        self.mcp_act.setChecked(on)
+        self.tb_ai.setChecked(on)
+        if on:
+            self.ai_status_btn.setText(f"● AI Bridge :{self.mcp_bridge.port}")
+            self.ai_status_btn.setProperty("selected", "true")
+            self.ai_status_btn.setProperty("muted", "false")
+        else:
+            self.ai_status_btn.setText("AI Bridge: Off")
+            self.ai_status_btn.setProperty("selected", "false")
+            self.ai_status_btn.setProperty("muted", "true")
+        self.ai_status_btn.style().unpolish(self.ai_status_btn)
+        self.ai_status_btn.style().polish(self.ai_status_btn)
+
+    def start_mcp_bridge(self, port: int = 0):
+        cfg = load_ai_settings()
+        want_port = port or int(cfg.get("bridge_port", 8765))
+        try:
+            bound = self.mcp_bridge.start(preferred_port=want_port, engine=self.mcp_engine)
+            self._sync_mcp_indicators()
+            self.notify(f"Live AI / MCP Bridge active on 127.0.0.1:{bound} (Claude Code, Claude Desktop & Codex ready)")
+        except Exception as exc:
+            self._sync_mcp_indicators()
+            self.notify(f"Could not start AI Bridge: {exc}")
+
+    def stop_mcp_bridge(self):
+        self.mcp_bridge.stop()
+        self._sync_mcp_indicators()
+        self.notify("Live AI / MCP Bridge stopped (Standalone Desktop Mode)")
+
+    def toggle_mcp_bridge(self):
+        if self.mcp_bridge.running:
+            self.stop_mcp_bridge()
+        else:
+            self.start_mcp_bridge()
+
+    def open_mcp_dialog(self):
+        AIMcpDialog(self).exec()
+        self._sync_mcp_indicators()
+
+    def _copy_ai_snippet(self, key: str):
+        port = self.mcp_bridge.port if self.mcp_bridge.running else int(load_ai_settings().get("bridge_port", 8765))
+        cfgs = build_client_configs(port)
+        QGuiApplication.clipboard().setText(cfgs[key])
+        self.notify(f"Copied {key.replace('_', ' ').title()} MCP setup snippet to clipboard")
+
+    def closeEvent(self, event):
+        try:
+            self.mcp_bridge.stop()
+        except Exception:
+            pass
+        super().closeEvent(event)

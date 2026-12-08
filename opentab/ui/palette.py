@@ -39,6 +39,8 @@ KEYWORDS = {
     "UChart": "control chart attribute defects per unit spc",
     "Capability": "cpk ppk cp pp six sigma process capability specification",
     "CapabilitySixpack": "sixpack capability spc normality cpk ppk",
+    "BeforeAfterCapability": "assistant before after capability improvement cpk ppk ppm stdev",
+    "BeforeAfterSPC": "assistant before after control chart spc staged improvement imr xbarr",
     "GageRR": "msa gage r&r repeatability reproducibility operators parts anova",
     "Pareto": "defects 80 20 ranking quality cumulative",
     "TimeSeriesPlot": "time series trend sequence",
@@ -69,6 +71,16 @@ KEYWORDS = {
     "tool:Subset": "filter where condition subset rows",
     "tool:Recode": "code recode map replace categories",
     "tool:CreateDOE": "create factorial design doe 2k experiment",
+    "assistant:msa": "assistant msa gage r&r measurement systems analysis bias",
+    "assistant:capability": "assistant capability sixpack normal binomial poisson dpu ppm cpk",
+    "assistant:graphical": "assistant graphical histogram boxplot pareto scatter run chart",
+    "assistant:hypothesis": "assistant hypothesis 1 sample 2 sample anova t test variances",
+    "assistant:regression": "assistant regression auto linear quadratic multiple vif",
+    "assistant:doe_plan": "assistant doe plan create screening factorial experiment",
+    "assistant:doe_analyze": "assistant doe analyze interpret optimize response factorial",
+    "assistant:ba_capability": "assistant before after capability cpk ppk improvement",
+    "assistant:ba_spc": "assistant before after control charts spc staged improvement",
+    "assistant:control_charts": "assistant control charts decision tree imr xbarr xbars p u",
 }
 
 

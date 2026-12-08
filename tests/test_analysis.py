@@ -394,3 +394,330 @@ def test_minitab_extra_analyses_and_spc_rules():
             plotting.render(spec, fig, pal)
     html_out = plotting.entries_to_html([OutputEntry(1, "Sixpack", "Manufacturing", six)], LIGHT)
     assert "<svg" in html_out and "Customized Subtitle" in html_out
+
+
+
+def test_mcp_server_bridge_and_cli():
+    import json
+    import subprocess
+    import sys
+    import tempfile
+    import urllib.request
+    from pathlib import Path
+    from opentab.mcp_server import DesktopBridgeServer, OpenTabEngine, build_client_configs
+
+    with tempfile.TemporaryDirectory() as td:
+        tdir = Path(td)
+        env = dict(**__import__("os").environ, OPENTAB_HOME=str(tdir / "home"))
+
+        # 1) Verify client config generation for Claude Code, Claude Desktop, and Codex
+        cfgs = build_client_configs(8765)
+        assert "claude mcp add opentab" in cfgs["claude_code"]
+        assert '"mcpServers"' in cfgs["claude_desktop"]
+        assert "[mcp_servers.opentab]" in cfgs["codex"]
+
+        # 2) Test real stdio MCP server subprocess (newline JSON-RPC 2.0, like Claude Code / Claude Desktop / Codex)
+        main_py = str(Path(__file__).resolve().parent.parent / "main.py")
+        reqs = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "opentab_load_data", "arguments": {"source": "sample"}}},
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "opentab_run_analysis",
+                    "arguments": {
+                        "kind": "CapabilitySixpack",
+                        "sheet": "Manufacturing",
+                        "a": "Diameter",
+                        "lsl": "9.6",
+                        "usl": "10.4",
+                        "color_scheme": "minitab",
+                        "output_dir": str(tdir / "graphs"),
+                        "return_base64_png": True,
+                    },
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "opentab_style_or_export_graph",
+                    "arguments": {
+                        "color_scheme": "vibrant",
+                        "font_family": "DejaVu Serif",
+                        "graph_format": "svg",
+                        "output_dir": str(tdir / "graphs_svg"),
+                    },
+                },
+            },
+        ]
+        stdin_payload = "".join(json.dumps(r) + "\n" for r in reqs)
+        proc = subprocess.run(
+            [sys.executable, main_py, "--mcp", "--headless"],
+            input=stdin_payload,
+            text=True,
+            capture_output=True,
+            env=env,
+            check=True,
+        )
+        lines = [json.loads(ln) for ln in proc.stdout.strip().splitlines() if ln.strip()]
+        assert len(lines) == 5  # notification produces no response
+        assert lines[0]["result"]["serverInfo"]["name"] == "opentab"
+        assert len(lines[1]["result"]["tools"]) == 7
+        run_content = lines[3]["result"]["content"]
+        run_json = json.loads(run_content[0]["text"])
+        assert run_json["kind"] == "CapabilitySixpack"
+        assert "Cpk" in run_json["stats"]
+        assert len(run_json["graphs"]) >= 4
+        assert any(c["type"] == "image" for c in run_content)  # Base64 PNG block returned!
+        for g in run_json["graphs"]:
+            assert Path(g["path"]).exists() and Path(g["path"]).stat().st_size > 1000
+
+        styled_json = json.loads(lines[4]["result"]["content"][0]["text"])
+        assert len(styled_json["updated_graphs"]) >= 4
+        assert Path(styled_json["updated_graphs"][0]["path"]).suffix == ".svg"
+
+        # 3) Test Live Bridge Server + automatic CLI/MCP proxy attachment
+        import os
+        old_home = os.environ.get("OPENTAB_HOME")
+        os.environ["OPENTAB_HOME"] = str(tdir / "home")
+        live_eng = OpenTabEngine(win=None)
+        bridge = DesktopBridgeServer(lambda fn: fn())
+        try:
+            port = bridge.start(preferred_port=18865, engine=live_eng)
+            # Direct Streamable HTTP MCP POST /mcp
+            http_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/mcp",
+                data=json.dumps({"jsonrpc": "2.0", "id": 99, "method": "tools/list"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(http_req, timeout=5) as resp:
+                http_res = json.loads(resp.read().decode("utf-8"))
+                assert len(http_res["result"]["tools"]) == 7
+
+            # CLI `run` auto-attaching to the live bridge!
+            cli_out_dir = tdir / "cli_graphs"
+            cproc = subprocess.run(
+                [
+                    sys.executable, main_py, "--cli", "run",
+                    "--data", "sample", "--sheet", "Gage R&R (MSA)",
+                    "--kind", "GageRR", "--a", "Measurement", "--c", "Part", "--d", "Operator",
+                    "--scheme", "ocean", "--out", str(cli_out_dir),
+                ],
+                text=True,
+                capture_output=True,
+                env=env,
+                check=True,
+            )
+            cli_json = json.loads(cproc.stdout)
+            assert cli_json["kind"] == "GageRR"
+            assert len(cli_json["graphs"]) == 4
+            assert bridge.call_count >= 2  # Proves CLI attached to the Live Bridge!
+            assert len(live_eng.entries) == 1
+        finally:
+            bridge.stop()
+            if old_home is None:
+                os.environ.pop("OPENTAB_HOME", None)
+            else:
+                os.environ["OPENTAB_HOME"] = old_home
+
+
+# ===================================================================== Column Header Model & Minitab Assistant Suite
+from opentab import analysis as AN, output as O
+Kind = K
+def test_column_tags_and_custom_names():
+    from opentab.data import is_default_col_name
+
+    assert is_default_col_name("")
+    assert is_default_col_name("C1")
+    assert is_default_col_name("c12-T")
+    assert not is_default_col_name("Diameter")
+    assert not is_default_col_name("Machine")
+
+    ws = Worksheet.new("Worksheet 1", 4, 20)
+    # Blank default worksheet: tags are C1..C4, custom names are all empty '' (never duplicate 'C1')
+    assert [ws.col_tag(i) for i in range(4)] == ["C1", "C2", "C3", "C4"]
+    assert [ws.custom_col_name(i) for i in range(4)] == ["", "", "", ""]
+
+    # Entering text 'M' in C2 converts to C2-T while keeping custom_col_name '' (fixes C2-T / C2 duplication!)
+    ws.cols[1].set_str(0, "M")
+    assert ws.col_tag(1) == "C2-T"
+    assert ws.custom_col_name(1) == ""
+    assert ws.col_label(1) == "C2"  # Formulas & fallback labels still resolve C2
+
+    # Naming C2 -> 'Machine'
+    ws.cols[1].name = "Machine"
+    assert ws.col_tag(1) == "C2-T"
+    assert ws.custom_col_name(1) == "Machine"
+
+    # Inserting a column at index 1 shifts Machine to C3-T and keeps unnamed columns aligned to C1, C2, C4, C5
+    ws.insert_col(1)
+    assert [ws.col_tag(i) for i in range(5)] == ["C1", "C2", "C3-T", "C4", "C5"]
+    assert [ws.custom_col_name(i) for i in range(5)] == ["", "", "Machine", "", ""]
+    assert [ws.col_label(i) for i in range(5)] == ["C1", "C2", "Machine", "C4", "C5"]
+
+    # Deleting column 1 restores Machine to C2-T and keeps unnamed columns aligned
+    ws.delete_col(1)
+    assert [ws.col_tag(i) for i in range(4)] == ["C1", "C2-T", "C3", "C4"]
+    assert [ws.custom_col_name(i) for i in range(4)] == ["", "Machine", "", ""]
+
+
+def test_before_after_capability_and_spc_and_rendering():
+    from opentab import plotting
+    from opentab.theme import DARK, LIGHT
+
+    rng = np.random.default_rng(123)
+    before = list(10.18 + 0.16 * rng.standard_normal(40))
+    after = list(10.01 + 0.07 * rng.standard_normal(40))
+    ws = Worksheet.from_columns(
+        "Improvement",
+        [
+            ("Baseline", True, before),
+            ("Improved", True, after),
+            ("StackedVal", True, before + after),
+            ("Stage", False, ["Before"] * 40 + ["After"] * 40),
+        ],
+    )
+
+    # 1. Unstacked BeforeAfterCapability
+    p_cap = Params.new(Kind.BeforeAfterCapability)
+    p_cap.a = [0]
+    p_cap.b = [1]
+    p_cap.lsl = "9.6"
+    p_cap.target = "10.0"
+    p_cap.usl = "10.4"
+    blocks_cap = AN.run(Kind.BeforeAfterCapability, ws, p_cap)
+    plots_cap = [b for b in blocks_cap if isinstance(b, O.PlotSpec)]
+    assert len(plots_cap) == 2
+    for pl in plots_cap:
+        svg_dark = plotting.spec_to_svg(pl, DARK)
+        assert "<svg" in svg_dark
+
+    # 2. Stacked BeforeAfterCapability (Stage column 'Before' / 'After' — note 'After' < 'Before' alphabetically!)
+    p_cap_s = p_cap.clone()
+    p_cap_s.stacked = True
+    p_cap_s.a = [2]
+    p_cap_s.c = 3
+    blocks_cap_s = AN.run(Kind.BeforeAfterCapability, ws, p_cap_s)
+    assert "Before vs After" in blocks_cap_s[0].text
+
+    # 3. BeforeAfterSPC (I-MR, subgroup = 1)
+    p_spc = Params.new(Kind.BeforeAfterSPC)
+    p_spc.a = [0]
+    p_spc.b = [1]
+    p_spc.subgroup = 1
+    blocks_spc = AN.run(Kind.BeforeAfterSPC, ws, p_spc)
+    plots_spc = [b for b in blocks_spc if isinstance(b, O.PlotSpec)]
+    assert len(plots_spc) == 2
+    svg = plotting.spec_to_svg(plots_spc[0], LIGHT)
+    assert "<svg" in svg
+
+    # 4. BeforeAfterSPC (Xbar-R, subgroup = 5, stacked)
+    p_spc5 = Params.new(Kind.BeforeAfterSPC)
+    p_spc5.stacked = True
+    p_spc5.a = [2]
+    p_spc5.c = 3
+    p_spc5.subgroup = 5
+    blocks_spc5 = AN.run(Kind.BeforeAfterSPC, ws, p_spc5)
+    assert "Xbar-R (Subgroup 5)" in blocks_spc5[0].text
+
+
+def test_all_assistant_menu_workflows():
+    from opentab.assistant_workflows import ASSISTANT_MENU_STRUCTURE, ASSISTANT_TOPICS, run_assistant_branch
+
+    # Verify exact Minitab Assistant menu structure (9 top-level items including DOE submenu + 2 separators)
+    keys_seen = []
+    for item in ASSISTANT_MENU_STRUCTURE:
+        if item == "separator":
+            continue
+        if isinstance(item, tuple) and item[0].startswith("submenu:"):
+            for sk, _ in item[1]:
+                keys_seen.append(sk)
+        else:
+            keys_seen.append(item[0])
+    assert keys_seen == [
+        "msa", "capability", "graphical", "hypothesis", "regression",
+        "doe_plan", "doe_analyze", "ba_capability", "ba_spc", "control_charts",
+    ]
+    assert set(keys_seen) == set(ASSISTANT_TOPICS.keys())
+
+    sheets = sample_data()
+    mfg = next(s for s in sheets if s.name == "Manufacturing")
+    defects = next(s for s in sheets if s.name == "Defects")
+    bp = next(s for s in sheets if s.name == "Blood Pressure")
+    msa_ws = next(s for s in sheets if "Gage" in s.name)
+
+    # 1. MSA: Gage R&R + Gage Bias
+    p = Params.new(Kind.GageRR); p.a = [2]; p.c = 0; p.d = 1; p.tolerance = "2.0"
+    t, b, nw = run_assistant_branch("gage_rr", msa_ws, p)
+    assert nw is None and any(isinstance(x, O.PlotSpec) for x in b)
+
+    p = Params.new(Kind.OneSampleT); p.a = [2]; p.mu0 = 10.0
+    t, b, _ = run_assistant_branch("gage_bias", msa_ws, p)
+    assert "Bias" in t
+
+    # 2. Capability: Normal + Binomial + Poisson
+    p = Params.new(Kind.CapabilitySixpack); p.a = [mfg.find("Diameter")]; p.lsl = "9.6"; p.usl = "10.4"
+    _, b, _ = run_assistant_branch("cap_normal", mfg, p)
+    assert any(isinstance(x, O.Heading) and "Report Card" in x.text for x in b)
+
+    attr_ws = Worksheet.from_columns("Attr", [("Defectives", True, [2, 1, 3, 0, 2, 1, 4, 2, 1, 2]), ("LotSize", True, [100]*10)])
+    p = Params.new(Kind.PChart); p.a = [0]; p.b = [1]
+    _, b, _ = run_assistant_branch("cap_binomial", attr_ws, p, {"target_pct": 3.0})
+    assert any(isinstance(x, O.Stats) for x in b)
+
+    p = Params.new(Kind.UChart); p.a = [0]; p.b = [1]
+    _, b, _ = run_assistant_branch("cap_poisson", attr_ws, p, {"target_dpu": 0.05})
+    assert any(isinstance(x, O.Stats) for x in b)
+
+    # 3. Graphical Analysis (all 5 branches)
+    p = Params(); p.a = [mfg.find("Diameter")]
+    run_assistant_branch("graph_dist", mfg, p)
+    p = Params(); p.a = [mfg.find("Diameter")]; p.c = mfg.find("Machine")
+    run_assistant_branch("graph_groups", mfg, p)
+    p = Params(); p.a = [mfg.find("Diameter")]
+    run_assistant_branch("graph_time", mfg, p)
+    p = Params(); p.a = [mfg.find("Weight")]; p.b = [mfg.find("Hours")]
+    run_assistant_branch("graph_xy", mfg, p)
+    p = Params(); p.a = [0]; p.b = [1] if len(defects.cols) > 1 and defects.cols[1].numeric else []
+    run_assistant_branch("graph_pareto", defects, p)
+
+    # 4. Regression: Auto Quadratic selection when Y = X^2!
+    xs = [float(i) for i in range(-6, 7)]
+    ys = [2.0 + 0.5 * x + 1.4 * x * x + (0.05 if i % 2 else -0.05) for i, x in enumerate(xs)]
+    qws = Worksheet.from_columns("Quad", [("X", True, xs), ("Y", True, ys)])
+    p = Params.new(Kind.FittedLine); p.a = [1]; p.b = [0]
+    t_reg, b_reg, _ = run_assistant_branch("reg_simple", qws, p)
+    assert "Quadratic" in t_reg
+
+    p_m = Params.new(Kind.Regression); p_m.a = [mfg.find("Weight")]; p_m.b = [mfg.find("Diameter"), mfg.find("Hours")]
+    run_assistant_branch("reg_multiple", mfg, p_m)
+
+    # 5. DOE Plan & Create -> DOE Analyze & Interpret (+ Response Optimizer!)
+    _, b_plan, doe_ws = run_assistant_branch(
+        "doe_create_2k",
+        mfg,
+        Params(),
+        {"factors": [("Temp", 100.0, 200.0), ("Press", 20.0, 40.0)], "replicates": 2, "center_pts": 0, "randomize": False, "sheet_name": "DOE Test"},
+    )
+    assert doe_ws is not None and doe_ws.used_rows() == 8
+    resp_idx = doe_ws.find("Response")
+    t_idx, p_idx = doe_ws.find("Temp"), doe_ws.find("Press")
+    for r in range(8):
+        tv, pv = doe_ws.cols[t_idx].values[r], doe_ws.cols[p_idx].values[r]
+        doe_ws.cols[resp_idx].set_str(r, str(50.0 + 0.2 * tv + 0.8 * pv + (0.1 if r < 4 else -0.1)))
+    p_da = Params.new(Kind.FactorialAnova); p_da.a = [resp_idx]; p_da.b = [t_idx, p_idx]
+    _, b_da, _ = run_assistant_branch("doe_interpret", doe_ws, p_da, {"doe_goal": "maximize"})
+    assert any(isinstance(x, O.Heading) and "Response Optimizer" in x.text for x in b_da)
+
+    # 6. Hypothesis Tests + Control Charts
+    p_h = Params.new(Kind.PairedT); p_h.a = [0]; p_h.b = [1]
+    run_assistant_branch("hyp_paired", bp, p_h)
+    p_cc = Params.new(Kind.IMR); p_cc.a = [mfg.find("Diameter")]
+    run_assistant_branch("cc_imr", mfg, p_cc)

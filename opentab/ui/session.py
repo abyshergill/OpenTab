@@ -484,7 +484,13 @@ class SessionView(QScrollArea):
         s.setWordWrap(True)
         s.setMaximumWidth(680)
         s.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        v.addWidget(s)
+        # Max-width label: flank it with stretches so it stays centred on wide windows
+        # (added directly, it sticks to the left once the window is wider than 680px).
+        srow = QHBoxLayout()
+        srow.addStretch(1)
+        srow.addWidget(s, 100)
+        srow.addStretch(1)
+        v.addLayout(srow)
         v.addSpacing(16)
         row = QHBoxLayout()
         row.addStretch(1)

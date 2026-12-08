@@ -22,8 +22,8 @@ GRAPHS = [
     K.Scatter, K.LinePlot, K.Histogram, K.Boxplot, K.IndividualValue,
     K.IntervalPlot, K.ProbPlot, K.BarChart, K.PieChart, K.MatrixPlot,
 ]
-CONTROL = [K.IMR, K.XbarR, K.XbarS, K.PChart, K.NPChart, K.CChart, K.UChart]
-QUALITY = [K.RunChart, K.Capability, K.CapabilitySixpack, K.GageRR, K.Pareto]
+CONTROL = [K.IMR, K.XbarR, K.XbarS, K.PChart, K.NPChart, K.CChart, K.UChart, K.BeforeAfterSPC]
+QUALITY = [K.RunChart, K.Capability, K.CapabilitySixpack, K.BeforeAfterCapability, K.GageRR, K.Pareto]
 
 _TESTS = {
     K.Descriptive, K.Tally, K.OneSampleT, K.TwoSampleT, K.PairedT,
@@ -35,7 +35,7 @@ _SPC = {K.RunChart, K.IMR, K.XbarR, K.XbarS, K.PChart, K.CChart, K.Capability, K
 _GRAPHS = set(GRAPHS) | {K.TimeSeriesPlot}
 _EXTRA = {
     K.OneSampleZ, K.OutlierTest, K.FactorialAnova, K.PCA,
-    K.NPChart, K.UChart, K.CapabilitySixpack, K.GageRR, K.WeibullAnalysis,
+    K.NPChart, K.UChart, K.CapabilitySixpack, K.BeforeAfterCapability, K.BeforeAfterSPC, K.GageRR, K.WeibullAnalysis,
 }
 
 

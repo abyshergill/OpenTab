@@ -462,7 +462,7 @@ class AnalysisDialog(QDialog):
             item.setData(Qt.ItemDataRole.UserRole, i)
             if not ok:
                 item.setFlags(Qt.ItemFlag.NoItemFlags)
-                item.setToolTip(f"C{i + 1}-T ({c.name}) is text — this field requires a numeric column")
+                item.setToolTip(f"{self.ws.col_tag(i)}{f' ({self.ws.custom_col_name(i)})' if self.ws.custom_col_name(i) else ''} is text — this field requires a numeric column")
             else:
                 item.setToolTip(f"C{i + 1}{'' if c.numeric else '-T'}  ·  {c.used_len()} rows")
                 if i in taken:
@@ -720,6 +720,26 @@ class AnalysisDialog(QDialog):
             self._int("Subgroup size (1 = Individuals moving range)", "subgroup", 1, 25)
             if k == K.Capability:
                 self._int("Histogram bins (0 = auto)", "bins", 0, 60)
+        elif k == K.BeforeAfterCapability:
+            self._check("Measurements are stacked in one column (with a Stage column)", "stacked", reslot=True)
+            spec_row = QHBoxLayout()
+            for lbl, attr, ph in (("Lower spec (LSL):", "lsl", "optional"), ("Target:", "target", "optional"), ("Upper spec (USL):", "usl", "optional")):
+                spec_row.addWidget(QLabel(lbl))
+                le = QLineEdit(str(getattr(p, attr)))
+                le.setFixedWidth(88)
+                le.setPlaceholderText(ph)
+                le.textChanged.connect(lambda t, a=attr: setattr(p, a, t))
+                spec_row.addWidget(le)
+                spec_row.addSpacing(8)
+            spec_row.addStretch(1)
+            self.opt_layout.addLayout(spec_row)
+            self._int("Subgroup size (1 = Individuals moving range)", "subgroup", 1, 25)
+            self._conf()
+        elif k == K.BeforeAfterSPC:
+            self._check("Measurements are stacked in one column (with a Stage column)", "stacked", reslot=True)
+            self._int("Subgroup size (1 = I-MR, ≥2 = Xbar-R)", "subgroup", 1, 25)
+            self._check("Perform all 8 Minitab / Nelson special-cause tests", "flag2")
+            self._conf()
         elif k == K.GageRR:
             self._text("Process tolerance (USL − LSL, optional)", "tolerance", width=120, placeholder="e.g. 0.8")
             self._check("Pool Part*Operator interaction into Repeatability when p > 0.25 (Minitab standard)", "flag2")

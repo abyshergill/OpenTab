@@ -40,6 +40,10 @@ def run(kind: Kind, ws: Worksheet, p: Params) -> list:
         return _gage_rr(ws, p)
     if kind == K.WeibullAnalysis:
         return _weibull_analysis(ws, p)
+    if kind == K.BeforeAfterCapability:
+        return _before_after_capability(ws, p)
+    if kind == K.BeforeAfterSPC:
+        return _before_after_spc(ws, p)
     raise AnalysisError(f"Unsupported analysis: {kind}")
 
 
@@ -875,4 +879,404 @@ def _weibull_analysis(ws: Worksheet, p: Params) -> list:
     out.append(Heading("Percentiles (B-Life)"))
     out.append(table(["Variable", "B10 (10%)", "B50 (Median)", "B63.2 (η)", "B90 (90%)"], pct_rows))
     out.extend(plots)
+    return out
+
+
+# ---------------------------------------------------------------------------- 10. Before/After Helpers & Analyses
+def _extract_before_after(ws: Worksheet, p: Params) -> tuple[str, list[float], str, list[float]]:
+    if p.stacked:
+        need(bool(p.a), "Select a stacked measurement column.")
+        need(p.c is not None, "Select a Stage / Condition column (Before vs After).")
+        yc, gc = p.a[0], p.c
+        ys = ws.num_opt(yc)
+        gs = ws.cats(gc)
+        n = min(len(ys), len(gs))
+        order: list[str] = []
+        buckets: dict[str, list[float]] = {}
+        for i in range(n):
+            v, g = ys[i], gs[i]
+            if v is None or g is None:
+                continue
+            lbl = str(g).strip()
+            if not lbl:
+                continue
+            if lbl not in buckets:
+                order.append(lbl)
+                buckets[lbl] = []
+            buckets[lbl].append(float(v))
+        need(len(order) >= 2, f"Stage column “{ws.col_label(gc)}” must contain at least 2 stages (e.g. Before and After).")
+        # Prefer explicit Before/Baseline first if the two stages appear in reverse order
+        s1, s2 = order[0], order[1]
+        if s2.lower().startswith(("before", "base", "old", "pre", "stage 1")) and not s1.lower().startswith(("before", "base", "old", "pre", "stage 1")):
+            s1, s2 = s2, s1
+        return s1, buckets[s1], s2, buckets[s2]
+    need(bool(p.a) and bool(p.b), "Select both Baseline (Before) and Improved (After) columns.")
+    c1, c2 = p.a[0], p.b[0]
+    return ws.col_label(c1), ws.nums(c1), ws.col_label(c2), ws.nums(c2)
+
+
+def _within_sigma(x: list[float], m: int) -> float:
+    n = len(x)
+    if n < 2:
+        return float("nan")
+    if m <= 1:
+        mrs = [abs(x[i] - x[i - 1]) for i in range(1, n)]
+        return (S.mean(mrs) / d2(2)) if mrs else S.sd(x)
+    k = n // m
+    if k < 1:
+        return S.sd(x)
+    ranges = [max(x[i * m:(i + 1) * m]) - min(x[i * m:(i + 1) * m]) for i in range(k)]
+    return S.mean(ranges) / d2(m)
+
+
+def _cap_metrics(x: list[float], m: int, lsl: float | None, usl: float | None) -> dict:
+    mu = S.mean(x)
+    sw = _within_sigma(x, m)
+    so = S.sd(x)
+    if not (sw > 0):
+        sw = so
+
+    def idx(sig: float):
+        if not (sig > 0):
+            return None, None, None, None
+        cpl = (mu - lsl) / (3.0 * sig) if lsl is not None else None
+        cpu = (usl - mu) / (3.0 * sig) if usl is not None else None
+        cp = (usl - lsl) / (6.0 * sig) if (lsl is not None and usl is not None) else None
+        vals = [v for v in (cpl, cpu) if v is not None]
+        cpk = min(vals) if vals else None
+        return cp, cpl, cpu, cpk
+
+    cp, cpl, cpu, cpk = idx(sw)
+    pp, ppl, ppu, ppk = idx(so)
+
+    p_lo = S.norm_cdf((lsl - mu) / so) if (lsl is not None and so > 0) else 0.0
+    p_hi = (1.0 - S.norm_cdf((usl - mu) / so)) if (usl is not None and so > 0) else 0.0
+    exp_ppm = 1e6 * max(0.0, min(1.0, p_lo + p_hi))
+    obs_out = sum(1 for v in x if (lsl is not None and v < lsl) or (usl is not None and v > usl))
+    obs_ppm = 1e6 * obs_out / max(len(x), 1)
+    ad_stat, ad_p = S.anderson_darling(x)
+    return {
+        "n": len(x), "mean": mu, "sw": sw, "so": so,
+        "cp": cp, "cpl": cpl, "cpu": cpu, "cpk": cpk,
+        "pp": pp, "ppl": ppl, "ppu": ppu, "ppk": ppk,
+        "exp_ppm": exp_ppm, "obs_ppm": obs_ppm,
+        "ad": ad_stat, "ad_p": ad_p,
+    }
+
+
+def _welch_and_f(x1: list[float], x2: list[float]) -> tuple[float, float, float, float, float]:
+    """Return (diff = mean2 - mean1, t_stat, t_p, sd_pct_change, f_two_sided_p)."""
+    m1, m2 = S.mean(x1), S.mean(x2)
+    s1, s2 = S.sd(x1), S.sd(x2)
+    n1, n2 = len(x1), len(x2)
+    diff = m2 - m1
+    se2 = (s1 * s1) / n1 + (s2 * s2) / n2
+    if se2 > 0:
+        t_stat = diff / math.sqrt(se2)
+        num = se2 * se2
+        den = ((s1 * s1 / n1) ** 2) / max(n1 - 1, 1) + ((s2 * s2 / n2) ** 2) / max(n2 - 1, 1)
+        df = max(1.0, num / max(den, 1e-15))
+        t_p = S.t_p2(abs(t_stat), df)
+    else:
+        t_stat, t_p = 0.0, 1.0
+
+    sd_pct = 100.0 * (s2 - s1) / s1 if s1 > 0 else 0.0
+    if s1 > 0 and s2 > 0 and n1 > 1 and n2 > 1:
+        f_ratio = (s1 * s1) / (s2 * s2)
+        p_hi = S.f_sf(f_ratio, n1 - 1, n2 - 1)
+        p_lo = S.f_cdf(f_ratio, n1 - 1, n2 - 1)
+        f_p = min(1.0, 2.0 * min(p_hi, p_lo))
+    else:
+        f_p = 1.0
+    return diff, t_stat, t_p, sd_pct, f_p
+
+
+def _before_after_capability(ws: Worksheet, p: Params) -> list:
+    s1_name, x1, s2_name, x2 = _extract_before_after(ws, p)
+    need(len(x1) >= 2 and len(x2) >= 2, "Both Before and After stages require at least 2 numeric observations.")
+    lsl = Params.lim(p.lsl)
+    usl = Params.lim(p.usl)
+    target = Params.lim(p.target)
+    need(lsl is not None or usl is not None, "Enter at least one specification limit (LSL or USL).")
+    if lsl is not None and usl is not None:
+        need(usl > lsl, "Upper specification limit (USL) must be greater than lower specification limit (LSL).")
+
+    m = max(1, int(p.subgroup))
+    c1 = _cap_metrics(x1, m, lsl, usl)
+    c2 = _cap_metrics(x2, m, lsl, usl)
+    alpha = 1.0 - p.conf / 100.0
+    diff, t_stat, t_p, sd_pct, f_p = _welch_and_f(x1, x2)
+
+    fmt_opt = lambda v: "*" if v is None or not math.isfinite(v) else f4(v)
+    d_cpk = (c2["cpk"] - c1["cpk"]) if (c1["cpk"] is not None and c2["cpk"] is not None) else None
+    d_ppk = (c2["ppk"] - c1["ppk"]) if (c1["ppk"] is not None and c2["ppk"] is not None) else None
+
+    out = [
+        Heading(f"Before/After Capability Analysis: {s1_name} vs {s2_name}"),
+        Note(
+            f"Specifications: LSL = {fmt_opt(lsl)}   ·   Target = {fmt_opt(target)}   ·   USL = {fmt_opt(usl)}   ·   Subgroup = {m}"
+        ),
+        Stats([
+            ("Before Cpk", fmt_opt(c1["cpk"])),
+            ("After Cpk", fmt_opt(c2["cpk"])),
+            ("ΔCpk", (f"{d_cpk:+.3f}" if d_cpk is not None else "*")),
+            ("StDev Change", f"{sd_pct:+.1f}% (p={fp(f_p)})"),
+            ("Mean Shift", f"{diff:+.4g} (p={fp(t_p)})"),
+            ("After PPM", f"{c2['exp_ppm']:.1f}"),
+        ]),
+    ]
+
+    comp_rows = [
+        ["Sample Size (N)", str(c1["n"]), str(c2["n"]), f"Total N = {c1['n'] + c2['n']}"],
+        ["Mean", f4(c1["mean"]), f4(c2["mean"]), f"Δ = {diff:+.4g} (Welch t = {f4(t_stat)}, p = {fp(t_p)})"],
+        ["StDev (Within)", f4(c1["sw"]), f4(c2["sw"]), f"{100.0 * (c2['sw'] - c1['sw']) / max(c1['sw'], 1e-15):+.1f}%"],
+        ["StDev (Overall)", f4(c1["so"]), f4(c2["so"]), f"{sd_pct:+.1f}% (F-test p = {fp(f_p)})"],
+        ["Cp (Potential)", fmt_opt(c1["cp"]), fmt_opt(c2["cp"]), "Meets ≥ 1.33" if (c2["cp"] or 0) >= 1.33 else "—"],
+        ["Cpk (Within Capability)", fmt_opt(c1["cpk"]), fmt_opt(c2["cpk"]), (f"{d_cpk:+.3f}" if d_cpk is not None else "*")],
+        ["Pp (Overall Potential)", fmt_opt(c1["pp"]), fmt_opt(c2["pp"]), "—"],
+        ["Ppk (Overall Capability)", fmt_opt(c1["ppk"]), fmt_opt(c2["ppk"]), (f"{d_ppk:+.3f}" if d_ppk is not None else "*")],
+        ["Expected Out-of-Spec (PPM)", f"{c1['exp_ppm']:.1f}", f"{c2['exp_ppm']:.1f}", f"{c2['exp_ppm'] - c1['exp_ppm']:+.1f} PPM"],
+        ["Observed Out-of-Spec (PPM)", f"{c1['obs_ppm']:.1f}", f"{c2['obs_ppm']:.1f}", f"{c2['obs_ppm'] - c1['obs_ppm']:+.1f} PPM"],
+        ["Normality (Anderson-Darling p)", fp(c1["ad_p"]), fp(c2["ad_p"]), "Normal (p ≥ 0.05)" if min(c1["ad_p"], c2["ad_p"]) >= 0.05 else "Non-normal tail risk"],
+    ]
+    out.append(table(["Metric", f"Before ({s1_name})", f"After ({s2_name})", "Change / Test"], comp_rows))
+
+    # Assistant Diagnostic Report Card
+    rc_rows = [
+        [
+            "Standard Deviation",
+            "IMPROVED" if (sd_pct < 0 and f_p < alpha) else ("WORSENED" if (sd_pct > 0 and f_p < alpha) else "NO CHANGE"),
+            f"Process StDev changed by {sd_pct:+.1f}% (F-test p = {fp(f_p)} at α = {fa(alpha)}).",
+        ],
+        [
+            "Process Mean Shift",
+            "SHIFTED" if t_p < alpha else "STABLE",
+            f"Mean moved from {f4(c1['mean'])} to {f4(c2['mean'])} (p = {fp(t_p)})."
+            + (f" Distance to Target = {f4(abs(c2['mean'] - target))}." if target is not None else ""),
+        ],
+        [
+            "Final Capability (Cpk ≥ 1.33)",
+            "CAPABLE" if (c2["cpk"] or 0) >= 1.33 else ("MARGINAL" if (c2["cpk"] or 0) >= 1.0 else "INCAPABLE"),
+            f"After Cpk = {fmt_opt(c2['cpk'])} (Before = {fmt_opt(c1['cpk'])}), expected defects = {c2['exp_ppm']:.1f} PPM.",
+        ],
+        [
+            "Normality & Sample Size",
+            "OK" if (min(c1["n"], c2["n"]) >= 25 and min(c1["ad_p"], c2["ad_p"]) >= 0.05) else "CHECK",
+            f"Sample sizes ({c1['n']}, {c2['n']}); AD normality p-values ({fp(c1['ad_p'])}, {fp(c2['ad_p'])}).",
+        ],
+    ]
+    out.append(Heading("Assistant Report Card"))
+    out.append(table(["Diagnostic Check", "Status", "Engineering Summary"], rc_rows))
+
+    # Plot 1: Overlaid Before vs After Fitted Normal Curves + Histograms + Specs
+    all_v = x1 + x2 + [v for v in (lsl, usl, target) if v is not None]
+    lo_v, hi_v = min(all_v), max(all_v)
+    span = max(hi_v - lo_v, 1e-6)
+    xs_grid = np.linspace(lo_v - 0.12 * span, hi_v + 0.12 * span, 160)
+    nbins = p.bins if p.bins > 0 else max(8, min(20, int(round(math.sqrt(len(x1) + len(x2)) * 1.4))))
+    edges = np.linspace(min(x1 + x2), max(x1 + x2) + 1e-9, nbins + 1)
+    bw = float(edges[1] - edges[0])
+
+    dist_plot = PlotSpec(f"Before vs After Capability Distribution ({s1_name} → {s2_name})", "Measurement", "Density")
+    for idx_s, (lbl, xv, st_d) in enumerate([(f"Before ({s1_name})", x1, c1), (f"After ({s2_name})", x2, c2)]):
+        cnts, _ = np.histogram(xv, bins=edges, density=True)
+        offset = (-0.20 if idx_s == 0 else 0.20) * bw
+        bars = [(float(0.5 * (edges[i] + edges[i + 1]) + offset), float(cnts[i]), bw * 0.38) for i in range(len(cnts)) if cnts[i] > 0]
+        dist_plot.items.append(Bars(f"{lbl} Hist", bars, series(idx_s)))
+        if st_d["so"] > 0:
+            curve = [[float(xg), S.norm_pdf((float(xg) - st_d["mean"]) / st_d["so"]) / st_d["so"]] for xg in xs_grid]
+            dist_plot.items.append(Line(f"{lbl} Normal Fit", curve, series(idx_s), idx_s == 0, 2.2))
+    if lsl is not None:
+        dist_plot.items.append(VLine("LSL", lsl, DANGER, True))
+    if target is not None:
+        dist_plot.items.append(VLine("Target", target, GOOD, True))
+    if usl is not None:
+        dist_plot.items.append(VLine("USL", usl, DANGER, True))
+    dist_plot.legend = True
+    dist_plot.height = 320.0
+    out.append(dist_plot)
+
+    # Plot 2: Staged Observations Over Time (Before | After)
+    seq_plot = PlotSpec("Process Observations Across Stage Change", "Observation Order", "Measurement")
+    n1, n2 = len(x1), len(x2)
+    pts1 = [[float(i + 1), x1[i]] for i in range(n1)]
+    pts2 = [[float(n1 + i + 1), x2[i]] for i in range(n2)]
+    seq_plot.items.append(Line(f"Before ({s1_name})", pts1, series(0), False, 1.6))
+    seq_plot.items.append(Points(f"Before pts", pts1, series(0), 3.3))
+    seq_plot.items.append(Line(f"After ({s2_name})", pts2, series(1), False, 1.8))
+    seq_plot.items.append(Points(f"After pts", pts2, series(1), 3.5))
+    seq_plot.items.append(Line("Stage Mean", [[1.0, c1["mean"]], [float(n1), c1["mean"]]], GOOD, False, 1.8))
+    seq_plot.items.append(Line("After Mean", [[float(n1 + 1), c2["mean"]], [float(n1 + n2), c2["mean"]]], GOOD, False, 1.8))
+    seq_plot.items.append(VLine("Stage Change", n1 + 0.5, WARN, True))
+    if lsl is not None:
+        seq_plot.items.append(HLine("LSL", lsl, DANGER, True))
+    if usl is not None:
+        seq_plot.items.append(HLine("USL", usl, DANGER, True))
+    seq_plot.legend = True
+    seq_plot.height = 290.0
+    out.append(seq_plot)
+    return out
+
+
+def _stage_spc_series(x: list[float], m: int) -> dict:
+    if m <= 1:
+        mrs = [abs(x[i] - x[i - 1]) for i in range(1, len(x))]
+        mr_bar = S.mean(mrs) if mrs else 0.0
+        sig = mr_bar / d2(2) if mr_bar > 0 else S.sd(x)
+        cl = S.mean(x)
+        return {
+            "kind": "I-MR",
+            "top_y": list(x),
+            "top_cl": cl,
+            "top_sig": sig,
+            "top_lcl": cl - 3.0 * sig,
+            "top_ucl": cl + 3.0 * sig,
+            "bot_y": mrs,
+            "bot_cl": mr_bar,
+            "bot_lcl": 0.0,
+            "bot_ucl": 3.267 * mr_bar,
+        }
+    k = len(x) // m
+    need(k >= 2, f"Each stage needs at least {2 * m} observations for subgroup size {m} (2 subgroups minimum).")
+    xbars = [S.mean(x[i * m:(i + 1) * m]) for i in range(k)]
+    ranges = [max(x[i * m:(i + 1) * m]) - min(x[i * m:(i + 1) * m]) for i in range(k)]
+    xbar_bar = S.mean(xbars)
+    r_bar = S.mean(ranges)
+    sig_within = r_bar / d2(m) if r_bar > 0 else S.sd(x)
+    sig_xbar = sig_within / math.sqrt(m)
+    d3_v, d4_v = max(0.0, 1.0 - 3.0 * d3(m) / d2(m)), 1.0 + 3.0 * d3(m) / d2(m)
+    return {
+        "kind": f"Xbar-R (n={m})",
+        "top_y": xbars,
+        "top_cl": xbar_bar,
+        "top_sig": sig_xbar,
+        "top_lcl": xbar_bar - 3.0 * sig_xbar,
+        "top_ucl": xbar_bar + 3.0 * sig_xbar,
+        "bot_y": ranges,
+        "bot_cl": r_bar,
+        "bot_lcl": d3_v * r_bar,
+        "bot_ucl": d4_v * r_bar,
+        "sigma_indiv": sig_within,
+    }
+
+
+def _before_after_spc(ws: Worksheet, p: Params) -> list:
+    s1_name, x1, s2_name, x2 = _extract_before_after(ws, p)
+    m = max(1, int(p.subgroup))
+    min_obs = 3 if m <= 1 else 2 * m
+    need(len(x1) >= min_obs and len(x2) >= min_obs, f"Each stage requires at least {min_obs} numeric observations.")
+
+    st1 = _stage_spc_series(x1, m)
+    st2 = _stage_spc_series(x2, m)
+    tests_to_run = list(range(1, 9)) if p.flag2 else [1]
+    fl1 = special_causes(st1["top_y"], st1["top_cl"], st1["top_sig"], tests_to_run)
+    fl2 = special_causes(st2["top_y"], st2["top_cl"], st2["top_sig"], tests_to_run)
+    ooc1 = sum(1 for f in fl1 if f)
+    ooc2 = sum(1 for f in fl2 if f)
+
+    alpha = 1.0 - p.conf / 100.0
+    diff, t_stat, t_p, sd_pct, f_p = _welch_and_f(x1, x2)
+    sig1 = st1.get("sigma_indiv", st1["top_sig"])
+    sig2 = st2.get("sigma_indiv", st2["top_sig"])
+    sig_within_pct = 100.0 * (sig2 - sig1) / sig1 if sig1 > 0 else 0.0
+
+    chart_label = "I-MR" if m <= 1 else f"Xbar-R (Subgroup {m})"
+    out = [
+        Heading(f"Before/After Control Charts ({chart_label}): {s1_name} → {s2_name}"),
+        Stats([
+            ("Chart", chart_label),
+            ("Before CL", f4(st1["top_cl"])),
+            ("After CL", f4(st2["top_cl"])),
+            ("Mean Shift p", fp(t_p)),
+            ("Within σ Change", f"{sig_within_pct:+.1f}%"),
+            ("After OOC Pts", str(ooc2)),
+        ]),
+    ]
+
+    stage_rows = [
+        [f"Before ({s1_name})", str(len(st1["top_y"])), f4(st1["top_cl"]), f4(sig1), f4(st1["top_lcl"]), f4(st1["top_ucl"]), str(ooc1)],
+        [f"After ({s2_name})", str(len(st2["top_y"])), f4(st2["top_cl"]), f4(sig2), f4(st2["top_lcl"]), f4(st2["top_ucl"]), str(ooc2)],
+    ]
+    out.append(table(["Stage", "Points", "Center Line", "Within σ", "LCL", "UCL", "OOC Points"], stage_rows))
+
+    # Plot 1: Staged Top Chart (Individuals or Xbar) with Stepped Control Limits
+    k1, k2 = len(st1["top_y"]), len(st2["top_y"])
+    top_title = ("Individuals (I) Chart" if m <= 1 else "Sample Mean (Xbar) Chart") + f": {s1_name} vs {s2_name}"
+    p_top = PlotSpec(top_title, "Observation" if m <= 1 else "Subgroup", "Individual Value" if m <= 1 else "Subgroup Mean")
+    pts_b = [[float(i + 1), st1["top_y"][i]] for i in range(k1)]
+    pts_a = [[float(k1 + i + 1), st2["top_y"][i]] for i in range(k2)]
+
+    # Stepped UCL / CL / LCL
+    p_top.items.append(Line("UCL", [[1.0, st1["top_ucl"]], [float(k1), st1["top_ucl"]]], DANGER, True, 1.5))
+    p_top.items.append(Line("UCL (After)", [[float(k1 + 1), st2["top_ucl"]], [float(k1 + k2), st2["top_ucl"]]], DANGER, True, 1.5))
+    p_top.items.append(Line("CL", [[1.0, st1["top_cl"]], [float(k1), st1["top_cl"]]], GOOD, False, 1.6))
+    p_top.items.append(Line("CL (After)", [[float(k1 + 1), st2["top_cl"]], [float(k1 + k2), st2["top_cl"]]], GOOD, False, 1.6))
+    p_top.items.append(Line("LCL", [[1.0, st1["top_lcl"]], [float(k1), st1["top_lcl"]]], DANGER, True, 1.5))
+    p_top.items.append(Line("LCL (After)", [[float(k1 + 1), st2["top_lcl"]], [float(k1 + k2), st2["top_lcl"]]], DANGER, True, 1.5))
+    p_top.items.append(VLine("Stage Change", k1 + 0.5, WARN, True))
+
+    p_top.items.append(Line(f"Before ({s1_name})", pts_b, series(0), False, 1.8))
+    p_top.items.append(Points("Before", pts_b, series(0), 3.5))
+    p_top.items.append(Line(f"After ({s2_name})", pts_a, series(1), False, 1.8))
+    p_top.items.append(Points("After", pts_a, series(1), 3.5))
+
+    bad_pts = (
+        [[float(i + 1), st1["top_y"][i]] for i in range(k1) if fl1[i]]
+        + [[float(k1 + i + 1), st2["top_y"][i]] for i in range(k2) if fl2[i]]
+    )
+    if bad_pts:
+        p_top.items.append(Points("Special Cause", bad_pts, DANGER, 5.2))
+    p_top.legend = True
+    p_top.height = 300.0
+    out.append(p_top)
+
+    # Plot 2: Staged Variation Chart (Moving Range or R Chart)
+    b1, b2 = len(st1["bot_y"]), len(st2["bot_y"])
+    if b1 >= 1 and b2 >= 1:
+        bot_title = ("Moving Range (MR) Chart" if m <= 1 else "Subgroup Range (R) Chart") + f": {s1_name} vs {s2_name}"
+        p_bot = PlotSpec(bot_title, "Index", "Moving Range" if m <= 1 else "Subgroup Range")
+        off1 = 2 if m <= 1 else 1
+        off2 = (k1 + 2) if m <= 1 else (k1 + 1)
+        bpts1 = [[float(off1 + i), st1["bot_y"][i]] for i in range(b1)]
+        bpts2 = [[float(off2 + i), st2["bot_y"][i]] for i in range(b2)]
+        p_bot.items.append(Line("UCL", [[bpts1[0][0], st1["bot_ucl"]], [bpts1[-1][0], st1["bot_ucl"]]], DANGER, True, 1.5))
+        p_bot.items.append(Line("UCL (After)", [[bpts2[0][0], st2["bot_ucl"]], [bpts2[-1][0], st2["bot_ucl"]]], DANGER, True, 1.5))
+        p_bot.items.append(Line("CL", [[bpts1[0][0], st1["bot_cl"]], [bpts1[-1][0], st1["bot_cl"]]], GOOD, False, 1.6))
+        p_bot.items.append(Line("CL (After)", [[bpts2[0][0], st2["bot_cl"]], [bpts2[-1][0], st2["bot_cl"]]], GOOD, False, 1.6))
+        p_bot.items.append(Line("LCL", [[bpts1[0][0], st1["bot_lcl"]], [bpts1[-1][0], st1["bot_lcl"]]], DANGER, True, 1.4))
+        p_bot.items.append(Line("LCL (After)", [[bpts2[0][0], st2["bot_lcl"]], [bpts2[-1][0], st2["bot_lcl"]]], DANGER, True, 1.4))
+        p_bot.items.append(VLine("Stage Change", k1 + 0.5, WARN, True))
+        p_bot.items.append(Line(f"Before ({s1_name})", bpts1, series(0), False, 1.7))
+        p_bot.items.append(Points("Before", bpts1, series(0), 3.3))
+        p_bot.items.append(Line(f"After ({s2_name})", bpts2, series(1), False, 1.7))
+        p_bot.items.append(Points("After", bpts2, series(1), 3.3))
+        bad_bot = (
+            [[bpts1[i][0], st1["bot_y"][i]] for i in range(b1) if st1["bot_y"][i] > st1["bot_ucl"] or st1["bot_y"][i] < st1["bot_lcl"]]
+            + [[bpts2[i][0], st2["bot_y"][i]] for i in range(b2) if st2["bot_y"][i] > st2["bot_ucl"] or st2["bot_y"][i] < st2["bot_lcl"]]
+        )
+        if bad_bot:
+            p_bot.items.append(Points("Above UCL", bad_bot, DANGER, 5.0))
+        p_bot.height = 250.0
+        out.append(p_bot)
+
+    # Assistant Diagnostic Report Card
+    rc_rows = [
+        [
+            "After-Stage Stability",
+            "STABLE" if ooc2 == 0 else "OUT OF CONTROL",
+            f"After stage has {ooc2} special-cause point(s) out of {k2} (Before had {ooc1} / {k1}).",
+        ],
+        [
+            "Process Mean Change",
+            "CHANGED" if t_p < alpha else "NO SHIFT",
+            f"Center line moved from {f4(st1['top_cl'])} to {f4(st2['top_cl'])} (Δ = {diff:+.4g}, Welch t = {f4(t_stat)}, p = {fp(t_p)}).",
+        ],
+        [
+            "Process Variation Change",
+            "REDUCED" if (sd_pct < 0 and f_p < alpha) else ("INCREASED" if (sd_pct > 0 and f_p < alpha) else "UNCHANGED"),
+            f"Overall StDev changed by {sd_pct:+.1f}% (F-test p = {fp(f_p)}); Within σ changed by {sig_within_pct:+.1f}%.",
+        ],
+    ]
+    out.append(Heading("Assistant Report Card"))
+    out.append(table(["Diagnostic Check", "Status", "Engineering Summary"], rc_rows))
     return out

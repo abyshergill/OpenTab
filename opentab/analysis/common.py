@@ -53,6 +53,8 @@ class Kind(str, Enum):
     UChart = "UChart"
     Capability = "Capability"
     CapabilitySixpack = "CapabilitySixpack"
+    BeforeAfterCapability = "BeforeAfterCapability"
+    BeforeAfterSPC = "BeforeAfterSPC"
     GageRR = "GageRR"
     Pareto = "Pareto"
     # Time series
@@ -129,6 +131,8 @@ TITLES = {
     K.UChart: "U Chart",
     K.Capability: "Capability Analysis (Normal)",
     K.CapabilitySixpack: "Capability Sixpack (Normal)",
+    K.BeforeAfterCapability: "Before/After Capability Analysis",
+    K.BeforeAfterSPC: "Before/After Control Charts",
     K.GageRR: "Gage R&R Study (Crossed)",
     K.Pareto: "Pareto Chart",
     K.TimeSeriesPlot: "Time Series Plot",
@@ -184,6 +188,8 @@ DESCRIPTIONS = {
     K.UChart: "Control chart for defects per inspection unit across variable sample sizes.",
     K.Capability: "Cp, Cpk, Pp, Ppk and expected defect rates against specifications.",
     K.CapabilitySixpack: "All-in-one SPC control charts, normality test, run chart and Cp/Cpk/Pp/Ppk capability summary.",
+    K.BeforeAfterCapability: "Compare process capability (Cpk, Ppk, StDev, centering & PPM) before and after a process change.",
+    K.BeforeAfterSPC: "Compare staged control charts, mean shift, and variation reduction before and after an improvement.",
     K.GageRR: "Crossed ANOVA Measurement Systems Analysis (%Contribution, %StudyVar, %Tolerance, ndc and 4 MSA plots).",
     K.Pareto: "Rank categories by frequency with a cumulative percentage curve and dual axis.",
     K.TimeSeriesPlot: "Line plot of one or more series in time order.",
@@ -319,8 +325,8 @@ class Params:
             p.flag1 = True
         if kind == K.BarChart:
             p.stat = "Sum"
-        if kind in (K.IMR, K.XbarR, K.XbarS, K.CapabilitySixpack):
-            p.subgroup = 1 if kind in (K.IMR, K.CapabilitySixpack) else 5
+        if kind in (K.IMR, K.XbarR, K.XbarS, K.CapabilitySixpack, K.BeforeAfterCapability, K.BeforeAfterSPC):
+            p.subgroup = 1 if kind in (K.IMR, K.CapabilitySixpack, K.BeforeAfterCapability, K.BeforeAfterSPC) else 5
         if kind in (K.PChart, K.NPChart, K.UChart):
             p.subgroup = 50 if kind in (K.PChart, K.NPChart) else 1
         if kind == K.OutlierTest:
@@ -380,6 +386,10 @@ def slots(kind: Kind, p: Params) -> list[Slot]:
         return [s("a", "Response (Y)", False, True), s("b", "Predictor (X)", False, True)]
     if kind == K.TwoWayAnova:
         return [s("a", "Response", False, True), s("c", "Factor 1", False, False), s("d", "Factor 2", False, False)]
+    if kind in (K.BeforeAfterCapability, K.BeforeAfterSPC):
+        if p.stacked:
+            return [s("a", "Measurement data (stacked)", False, True), s("c", "Stage / Condition (Before vs After)", False, False)]
+        return [s("a", "Baseline (Before) column", False, True), s("b", "Improved (After) column", False, True)]
     if kind == K.GageRR:
         return [
             s("a", "Measurement data", False, True),

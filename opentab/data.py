@@ -6,11 +6,20 @@ import csv
 import io
 import json
 import math
+import re
 from dataclasses import dataclass, field
 
 import numpy as np
 
 MISSING_TOKENS = {"", "*", "na", "n/a", "nan", "null"}
+
+_DEFAULT_COL_RE = re.compile(r"^C\d+(?:-T)?$", re.IGNORECASE)
+
+
+def is_default_col_name(name: str) -> bool:
+    """Return True if `name` is blank or an auto-generated Minitab column tag like C1, C2, C2-T."""
+    t = name.strip()
+    return (not t) or bool(_DEFAULT_COL_RE.match(t))
 
 
 def is_missing_token(s: str) -> bool:
@@ -57,6 +66,8 @@ class Column:
     numeric: bool = True
     # numeric: list[float | None]; text: list[str]
     values: list = field(default_factory=list)
+
+    explicit_heading: bool = False  # distinguish a literal heading like C1 from an automatic ID
 
     def __len__(self) -> int:
         return len(self.values)
@@ -171,10 +182,23 @@ class Worksheet:
         self.cols.append(Column(f"C{i}", True, [None] * self.rows))
         return len(self.cols) - 1
 
+    def _sync_default_col_names(self) -> None:
+        """Keep unnamed default columns labeled C1, C2, ... matching their 1-based position."""
+        taken = {c.name.lower() for c in self.cols if c.explicit_heading or not is_default_col_name(c.name)}
+        for idx, c in enumerate(self.cols):
+            if not c.explicit_heading and is_default_col_name(c.name):
+                cand = f"C{idx + 1}"
+                n = len(self.cols)+1
+                while cand.lower() in taken:
+                    cand = f'C{n}'; n += 1
+                c.name = cand
+                taken.add(cand.lower())
+
     def insert_col(self, at: int) -> None:
         self.add_col()
         c = self.cols.pop()
         self.cols.insert(max(0, min(at, len(self.cols))), c)
+        self._sync_default_col_names()
 
     def add_named(self, name: str, numeric: bool, values: list) -> int:
         want = max(self.rows, len(values) + 5)
@@ -193,7 +217,7 @@ class Worksheet:
         if i is None:
             self.add_named(name, numeric, values)
         else:
-            c = Column(self.cols[i].name, numeric, list(values))
+            c = Column(self.cols[i].name, numeric, list(values), self.cols[i].explicit_heading)
             c.resize(self.rows)
             self.cols[i] = c
 
@@ -207,6 +231,7 @@ class Worksheet:
         if 0 <= c < len(self.cols):
             self.cols.pop(c)
         self.ensure_non_empty()
+        self._sync_default_col_names()
 
     def delete_row(self, r: int) -> None:
         for c in self.cols:
@@ -225,6 +250,19 @@ class Worksheet:
             if c.name.lower() == t:
                 return i
         return None
+
+    def col_tag(self, c: int) -> str:
+        if not (0 <= c < len(self.cols)):
+            return ""
+        col = self.cols[c]
+        return f"C{c + 1}{'' if col.numeric else '-T'}"
+
+    def custom_col_name(self, c: int) -> str:
+        """Return user-defined column name, or '' if the column still uses default C<n> naming."""
+        if not (0 <= c < len(self.cols)):
+            return ""
+        nm = self.cols[c].name.strip()
+        return nm if self.cols[c].explicit_heading or not is_default_col_name(nm) else ""
 
     def col_label(self, c: int) -> str:
         return self.cols[c].name if 0 <= c < len(self.cols) else ""
@@ -390,7 +428,7 @@ class Project:
     def to_json(self) -> str:
         sheets = []
         for ws in self.sheets:
-            cols = [{"name": c.name, "values": {"Num" if c.numeric else "Text": c.values}} for c in ws.cols]
+            cols = [{"name": c.name, "explicit_heading": c.explicit_heading, "values": {"Num" if c.numeric else "Text": c.values}} for c in ws.cols]
             sheets.append({"name": ws.name, "cols": cols, "rows": ws.rows})
         return json.dumps({"sheets": sheets})
 
@@ -406,6 +444,7 @@ class Project:
                     cols.append(Column(c["name"], True, [None if v is None else float(v) for v in vals["Num"]]))
                 else:
                     cols.append(Column(c["name"], False, [str(v) for v in vals.get("Text", [])]))
+                cols[-1].explicit_heading = bool(c.get("explicit_heading", False))
             rows = int(s.get("rows", max((len(c.values) for c in cols), default=60)))
             ws = Worksheet(s.get("name", "Worksheet"), cols, max(rows, 1))
             ws.ensure_non_empty()
@@ -433,7 +472,16 @@ def parse_delimited(text: str, name: str, delim: str = ",") -> Worksheet:
             cols.append((nm, True, [None if is_missing_token(s) else parse_number(s) for s in cells]))
         else:
             cols.append((nm, False, cells))
-    return Worksheet.from_columns(name, cols)
+    return _import_headings(Worksheet.from_columns(name, cols), header)
+
+
+def _import_headings(ws, header):
+    from .automation import headings
+    raw = (header + [""] * len(ws.cols))[:len(ws.cols)]
+    for c, name, original in zip(ws.cols, headings(ws, 0, raw), raw):
+        c.name = name
+        c.explicit_heading = bool(original.strip())
+    return ws
 
 
 def sniff_delimiter(text: str, path: str = "") -> str:
@@ -527,7 +575,7 @@ def parse_excel(path: str) -> list[Worksheet]:
                     cols.append((nm, True, [None if is_missing_token(s) else parse_number(s) for s in cells]))
                 else:
                     cols.append((nm, False, cells))
-            out.append(Worksheet.from_columns(sheet_name, cols))
+            out.append(_import_headings(Worksheet.from_columns(sheet_name, cols), header))
     finally:
         wb.close()
     if not out:
@@ -544,7 +592,12 @@ def to_excel(ws: Worksheet, path: str) -> None:
     wb = openpyxl.Workbook()
     sh = wb.active
     sh.title = (ws.name or "Worksheet")[:31]
-    sh.append([c.name for c in ws.cols])
+    # Force worksheet text (including leading '=') to literal Excel strings.
+    def literal(value):
+        cell = openpyxl.cell.cell.Cell(sh, value=value)
+        cell.data_type = 's'
+        return cell
+    sh.append([literal(c.name) for c in ws.cols])
     n = ws.used_rows()
     for r in range(n):
         row_vals = []
@@ -552,6 +605,6 @@ def to_excel(ws: Worksheet, path: str) -> None:
             if c.numeric:
                 row_vals.append(c.values[r] if r < len(c.values) else None)
             else:
-                row_vals.append(c.display(r))
+                row_vals.append(literal(c.display(r)))
         sh.append(row_vals)
     wb.save(path)

@@ -193,7 +193,7 @@ def test_theme_split_palette_and_project_roundtrip(win, tmp_path):
     cmds = win.all_commands()
     assert len(cmds) > 50
     for _, _, cid in cmds:
-        assert cid.startswith(("tool:", "act:")) or Kind(cid)
+        assert cid.startswith(("tool:", "act:", "assistant:")) or Kind(cid)
     win.file = tmp_path / "p.otp"
     win.save_project(False)
     names = [s.name for s in win.project.sheets]
@@ -319,3 +319,48 @@ def test_split_one_click_switching_and_nav_columns(win):
     assert win.grid.isColumnHidden(0) and win.grid.hidden_column_count() == 1
     win.grid.show_all_columns()
     assert win.grid.hidden_column_count() == 0
+
+
+def test_minitab_two_band_header_and_assistant_menu(win):
+    from PyQt6.QtCore import Qt
+    from opentab.ui.grid import MinitabHeaderView
+
+    win.new_sheet()
+    assert isinstance(win.grid.horizontalHeader(), MinitabHeaderView)
+    # Blank default columns do not duplicate C1/C2 in custom_col_name or formula address bar
+    win.grid.setCurrentIndex(win.grid.model_.index(0, 1))
+    win.grid.model_.setData(win.grid.model_.index(0, 1), "M")
+    addr, val = win.grid.address()
+    assert addr == "C2-T · Row 1" and val == "M"
+    assert win.grid.model_.headerData(1, Qt.Orientation.Horizontal) == "C2-T"
+
+    # Inline column naming updates custom_col_name and address bar cleanly
+    win.grid.apply_column_name(1, "Machine")
+    addr2, _ = win.grid.address()
+    assert addr2 == "C2-T (Machine) · Row 1"
+    assert win.grid.model_.headerData(1, Qt.Orientation.Horizontal) == "C2-T\nMachine"
+
+    # Clearing column name resets back to unnamed C2-T
+    win.grid.apply_column_name(1, "")
+    assert win.ws().custom_col_name(1) == ""
+    assert win.grid.address()[0] == "C2-T · Row 1"
+
+    # Top-level Assistant menu exists with all expected Minitab entries
+    menu_titles = [a.text().replace("&", "") for a in win.menuBar().actions()]
+    assert "Assistant" in menu_titles
+
+
+def test_pasted_headings_reach_analysis_picker_and_recorder(win):
+    win.new_sheet()
+    ext = win.extensions
+    ext.steps, ext.source = [], win.ws()
+    QGuiApplication.clipboard().setText('Machine\tTorque\nPress A\t12.5')
+    win.grid.paste(True, 0)
+    assert win.grid.model_.headerData(1, Qt.Orientation.Horizontal) == 'C2\nTorque'
+    dlg = AnalysisDialog(win, Kind.OneSampleT, Params.new(Kind.OneSampleT), win.ws(), win.pal)
+    click_col(dlg,'Torque')
+    assert dlg.p.a == [1]
+    assert ext.steps[0][0] == 'paste'
+    win.grid.model_.setData(win.grid.model_.index(0,1),'14.2')
+    assert ext.steps[-1] == ('set_cell',(1,'Torque','14.2'))
+    ext.discard()

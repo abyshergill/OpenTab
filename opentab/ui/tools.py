@@ -210,12 +210,18 @@ class ToolDialog(QDialog):
         self.go.clicked.connect(self._run_calc)
 
     def _run_calc(self):
+        name = self.target.text().strip()
+        expr = self.expr.toPlainText()
         try:
-            v = calc.eval_column(self.expr.toPlainText(), self.ws)
-        except calc.CalcError as e:
-            self.error(str(e))
-            return
-        self._store(self.target.text(), True, v, f"Stored result in “{self.target.text().strip()}”")
+            from ..automation import SheetAPI
+            staged = self.ws.clone()
+            SheetAPI(staged).calculate(name,expr)
+        except (calc.CalcError, ValueError) as e:
+            self.error(str(e)); return
+        self.app.push_history()
+        self.ws.cols,self.ws.rows = staged.cols,staged.rows
+        self.app.extensions.record('calculate',name,expr)
+        self.app.sheet_changed(); self.app.notify(f'Stored result in “{name}”'); self.error(None)
 
     # ------------------------------------------------------------------ Random
     def _build_Random(self):
@@ -415,9 +421,9 @@ class ToolDialog(QDialog):
     def _run_sort(self):
         if not self.ws.cols:
             return
-        self.app.push_history()
-        self.ws.sort_by(self.key.currentIndex(), self.desc.isChecked())
-        self.app.sheet_changed()
+        from ..automation import column_ref
+        if not self.app.grid.command('sort', column_ref(self.ws,self.key.currentIndex()),self.desc.isChecked()):
+            return
         self.app.notify("Worksheet sorted")
 
     # ------------------------------------------------------------------ Stack
