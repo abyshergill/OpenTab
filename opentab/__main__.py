@@ -74,16 +74,24 @@ def main(argv=None) -> int:
         return run_stdio_mcp_server(headless_only=args.headless)
 
     # 3) Native PyQt6 Desktop Application
-    import matplotlib
-    matplotlib.use("QtAgg")
     from PyQt6.QtWidgets import QApplication
-
-    from .ui.main_window import MainWindow
 
     _set_macos_app_name("OpenTab")
     app = QApplication(sys.argv[:1])
     app.setApplicationName("OpenTab")
     app.setStyle("Fusion")
+
+    # Show the splash before the slow imports, so it is clear OpenTab is starting.
+    from .ui.splash import show_splash
+
+    splash = show_splash()
+    splash.set_status("Loading the statistics engine…")
+    import matplotlib
+
+    matplotlib.use("QtAgg")
+    from .ui.main_window import MainWindow
+
+    splash.set_status("Preparing your workspace…")
     w = MainWindow(
         demo=args.demo,
         light=args.light,
@@ -93,6 +101,7 @@ def main(argv=None) -> int:
         bridge_port=args.bridge_port,
     )
     w.show()
+    splash.finish(w)
     return app.exec()
 
 

@@ -433,3 +433,16 @@ def test_theme_colours_hold_whatever_the_os_theme(app, win):
         assert app.palette().color(QPalette.ColorRole.WindowText).name() == win.pal.text.lower()
     if not win.dark:
         win.toggle_theme()
+
+
+def test_splash_draws_and_closes_with_the_main_window(app, win):
+    from opentab.ui.splash import show_splash
+    s = show_splash()
+    s.set_status("Preparing your workspace…")
+    img = s.grab().toImage()
+    assert img.width() > 0 and s.isVisible()
+    # Background is the dark theme colour, with the accent bar at the top.
+    assert img.pixelColor(img.width() // 2, img.height() - 3).name() == "#0f111a"
+    s.finish(win)
+    app.processEvents()
+    assert not s.isVisible()
