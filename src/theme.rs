@@ -96,7 +96,12 @@ pub fn apply(ctx: &egui::Context, p: &Palette) {
     w.open.bg_fill = p.accent_soft;
     w.open.weak_bg_fill = p.accent_soft;
     w.open.corner_radius = r;
-    ctx.set_visuals(v);
+    // Pin egui's theme to ours. Otherwise egui follows the operating system's
+    // light/dark setting, and on first launch our colours could land in the
+    // other theme's slot (wrong text colours until the theme was toggled).
+    let theme = if p.dark { egui::Theme::Dark } else { egui::Theme::Light };
+    ctx.set_theme(theme);
+    ctx.set_visuals_of(theme, v);
     ctx.global_style_mut(|s| {
         s.spacing.item_spacing = egui::vec2(8.0, 7.0);
         s.spacing.button_padding = egui::vec2(12.0, 6.0);
@@ -110,4 +115,27 @@ pub fn apply(ctx: &egui::Context, p: &Palette) {
         s.text_styles.insert(TextStyle::Small, FontId::new(11.5, FontFamily::Proportional));
         s.text_styles.insert(TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// First launch on a PC whose system theme differs from OpenTab's: OpenTab
+    /// applies its palette before the first frame, then the first frame reports
+    /// the OS theme. The palette must still be what egui draws with.
+    #[test]
+    fn palette_survives_the_first_frame_whatever_the_system_theme() {
+        for (system, ours) in [(egui::Theme::Light, DARK), (egui::Theme::Dark, LIGHT)] {
+            let ctx = egui::Context::default(); // follows the system theme, like eframe
+            apply(&ctx, &ours);
+            let input = egui::RawInput { system_theme: Some(system), ..Default::default() };
+            let mut out = ctx.run_ui(input, |_| {});
+            out.textures_delta.clear();
+            let v = ctx.global_style().visuals.clone();
+            assert_eq!(v.dark_mode, ours.dark, "system {system:?}");
+            assert_eq!(v.override_text_color, Some(ours.text), "system {system:?}");
+            assert_eq!(v.panel_fill, ours.panel, "system {system:?}");
+        }
+    }
 }
