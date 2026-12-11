@@ -78,6 +78,9 @@ def load_ai_settings() -> dict[str, Any]:
         "auto_start_bridge": False,
         "bridge_port": 8765,
         "export_dir": str((Path.home() / "OpenTab_Exports")),
+        "ollama_host": "",
+        "ollama_model": "",
+        "ollama_tools": True,
     }
     p = settings_file()
     if p.exists():

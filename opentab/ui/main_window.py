@@ -5,8 +5,8 @@ import re
 import traceback
 from pathlib import Path
 
-from PyQt6.QtCore import QSize, Qt
-from PyQt6.QtGui import QAction, QGuiApplication, QIcon, QKeySequence
+from PyQt6.QtCore import QSize, Qt, QUrl
+from PyQt6.QtGui import QAction, QDesktopServices, QGuiApplication, QIcon, QKeySequence
 from PyQt6.QtWidgets import (
     QApplication,
     QDialog,
@@ -54,6 +54,7 @@ from ..assistant_workflows import ASSISTANT_MENU_STRUCTURE, ASSISTANT_TOPICS
 from .assistant import AssistantDialog
 from .dialogs import AnalysisDialog
 from .mcp_dialog import AIMcpDialog, QtMainThreadInvoker
+from .ollama_chat import OllamaChatDialog
 from .extensions import Extensions
 from .grid import Grid
 from .palette import CommandPalette
@@ -77,6 +78,7 @@ ACTIONS = [
     ("Show / Hide project navigator", "act:nav"),
     ("AI & MCP Integration Hub (Claude / Codex)…", "act:mcp"),
     ("Toggle Live Desktop AI / MCP Bridge", "act:mcp_toggle"),
+    ("Chat with a local AI model (Ollama)…", "act:ollama"),
     ("Undo", "act:undo"),
     ("Redo", "act:redo"),
     ("Clear session output", "act:clear"),
@@ -92,6 +94,7 @@ SHORTCUTS = [
     ("Ctrl/⌘+Shift+L", "Switch split orientation (Top/Bottom vs Left/Right)"),
     ("Ctrl/⌘+B", "Show / hide project navigator panel"),
     ("Ctrl/⌘+Shift+M", "Open AI & MCP Integration Hub (Claude Code, Claude Desktop, Codex)"),
+    ("Ctrl/⌘+Shift+J", "Open local AI chat (Ollama)"),
     ("Arrow keys, Tab", "Move in the worksheet (Shift extends selection)"),
     ("Type · Enter · F2", "Edit cell ('*' enters a missing numeric value)"),
     ("Ctrl/⌘+C · X · V", "Copy / cut / paste cells (Excel & Minitab TSV compatible)"),
@@ -100,6 +103,12 @@ SHORTCUTS = [
     ("Right-click graph", "Quick color scheme, quick font family, or export PNG / SVG / PDF"),
 ]
 
+
+
+GITHUB_USER = "abyshergill"
+GITHUB_PROFILE = f"https://github.com/{GITHUB_USER}"
+GITHUB_REPO = f"https://github.com/{GITHUB_USER}/OpenTab"
+GITHUB_ISSUES = f"{GITHUB_REPO}/issues"
 
 class MainWindow(QMainWindow):
     def __init__(self, demo=False, light=False, split=False, sheet_view=False, bridge=False, bridge_port=0):
@@ -132,6 +141,7 @@ class MainWindow(QMainWindow):
         self._mcp_invoker = QtMainThreadInvoker(self)
         self.mcp_engine = OpenTabEngine(win=self)
         self.mcp_bridge = DesktopBridgeServer(self._mcp_invoker.invoke)
+        self.ollama_dlg: OllamaChatDialog | None = None
         self.grid = Grid(self)
         self.grid.selection_stats.connect(self._sel_stats)
         self.grid.changed.connect(self._grid_changed)
@@ -276,6 +286,7 @@ class MainWindow(QMainWindow):
 
         ai = mb.addMenu("&AI / MCP")
         self._act(ai, "AI && MCP Integration Hub (Claude / Codex)…", self.open_mcp_dialog, "Ctrl+Shift+M")
+        self._act(ai, "Local AI Chat (Ollama)…", self.open_ollama_chat, "Ctrl+Shift+J")
         self.mcp_act = self._act(ai, "Live Desktop AI Bridge (localhost)", self.toggle_mcp_bridge)
         self.mcp_act.setCheckable(True)
         ai.addSeparator()
@@ -321,6 +332,9 @@ class MainWindow(QMainWindow):
         h = mb.addMenu("&Help")
         self._act(h, "Command palette…", self.open_palette, "Ctrl+K")
         self._act(h, "Keyboard shortcuts", self.show_shortcuts)
+        h.addSeparator()
+        self._act(h, "Contact the author on GitHub…", lambda: QDesktopServices.openUrl(QUrl(GITHUB_PROFILE)))
+        self._act(h, "Report an issue or ask for binaries…", lambda: QDesktopServices.openUrl(QUrl(GITHUB_ISSUES)))
         self._act(h, "About OpenTab", self.show_about)
 
     def _build_toolbar(self):
@@ -828,6 +842,7 @@ class MainWindow(QMainWindow):
                 "nav": self.toggle_nav,
                 "mcp": self.open_mcp_dialog,
                 "mcp_toggle": self.toggle_mcp_bridge,
+                "ollama": self.open_ollama_chat,
                 "undo": self.undo,
                 "redo": self.redo,
                 "clear": self.clear_session,
@@ -1109,6 +1124,18 @@ class MainWindow(QMainWindow):
         ):
             w.setAlignment(Qt.AlignmentFlag.AlignCenter)
             v.addWidget(w)
+        contact = QLabel(
+            f'Author: <a href="{GITHUB_PROFILE}">github.com/{GITHUB_USER}</a><br>'
+            f'Project: <a href="{GITHUB_REPO}">github.com/{GITHUB_USER}/OpenTab</a><br><br>'
+            f'Want the ready-to-run binaries, or need help using OpenTab?<br>'
+            f'Contact me on GitHub or <a href="{GITHUB_ISSUES}">open an issue</a>.'
+        )
+        contact.setTextFormat(Qt.TextFormat.RichText)
+        contact.setOpenExternalLinks(True)
+        contact.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        contact.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        v.addSpacing(10)
+        v.addWidget(contact)
         d.exec()
 
     def _logo(self, size):
@@ -1157,6 +1184,14 @@ class MainWindow(QMainWindow):
     def open_mcp_dialog(self):
         AIMcpDialog(self).exec()
         self._sync_mcp_indicators()
+
+    def open_ollama_chat(self):
+        # One persistent, non-modal window: the worksheet and session stay usable while the model works.
+        if self.ollama_dlg is None:
+            self.ollama_dlg = OllamaChatDialog(self)
+        self.ollama_dlg.show()
+        self.ollama_dlg.raise_()
+        self.ollama_dlg.activateWindow()
 
     def _copy_ai_snippet(self, key: str):
         port = self.mcp_bridge.port if self.mcp_bridge.running else int(load_ai_settings().get("bridge_port", 8765))

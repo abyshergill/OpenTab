@@ -364,3 +364,53 @@ def test_pasted_headings_reach_analysis_picker_and_recorder(win):
     win.grid.model_.setData(win.grid.model_.index(0,1),'14.2')
     assert ext.steps[-1] == ('set_cell',(1,'Torque','14.2'))
     ext.discard()
+
+
+def test_header_name_cell_selects_on_click_and_edits_like_a_cell(win, app):
+    """The column-name band behaves like a data cell: click selects, typing / double-click / F2 edits."""
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtTest import QTest
+
+    win.new_sheet()
+    hdr = win.grid.horizontalHeader()
+    vp = hdr.viewport()
+
+    def name_point(sec):
+        return QPoint(hdr.sectionViewportPosition(sec) + hdr.sectionSize(sec) // 2, hdr.height() * 3 // 4)
+
+    # Single click only selects: no editor opens.
+    QTest.mouseClick(vp, Qt.MouseButton.LeftButton, pos=name_point(0))
+    app.processEvents()
+    assert hdr._name_sel == 0 and hdr._edit_sec is None and not hdr._editor.isVisible()
+
+    # Typing replaces the name, Enter commits and moves into row 1.
+    QTest.keyClick(hdr, "D")  # first key opens the editor (focus moves there), the rest go to the editor
+    QTest.keyClicks(hdr._editor, "efect")
+    assert hdr._edit_sec == 0 and hdr._editor.text() == "Defect"
+    QTest.keyClick(hdr._editor, Qt.Key.Key_Return)
+    assert win.ws().custom_col_name(0) == "Defect"
+    assert win.grid.currentIndex().row() == 0 and win.grid.currentIndex().column() == 0
+
+    # Arrow keys move the selected name cell; Delete clears that name.
+    QTest.mouseClick(vp, Qt.MouseButton.LeftButton, pos=name_point(0))
+    QTest.keyClick(hdr, Qt.Key.Key_Right)
+    assert hdr._name_sel == 1 and hdr._edit_sec is None
+    QTest.keyClick(hdr, Qt.Key.Key_Tab)
+    assert hdr._name_sel == 2
+    QTest.keyClick(hdr, Qt.Key.Key_Backtab)
+    QTest.keyClick(hdr, Qt.Key.Key_Left)
+    assert hdr._name_sel == 0
+    QTest.keyClick(hdr, Qt.Key.Key_Delete)
+    assert win.ws().custom_col_name(0) == ""
+
+    # Double-click edits the existing name (kept, selected); F2 does the same.
+    win.grid.apply_column_name(1, "Count")
+    QTest.mouseDClick(vp, Qt.MouseButton.LeftButton, pos=name_point(1))
+    app.processEvents()
+    assert hdr._edit_sec == 1 and hdr._editor.text() == "Count"
+    QTest.keyClick(hdr._editor, Qt.Key.Key_Escape)
+    assert hdr._edit_sec is None and win.ws().custom_col_name(1) == "Count"
+    QTest.mouseClick(vp, Qt.MouseButton.LeftButton, pos=name_point(1))
+    QTest.keyClick(hdr, Qt.Key.Key_F2)
+    assert hdr._edit_sec == 1
+    QTest.keyClick(hdr._editor, Qt.Key.Key_Escape)

@@ -29,6 +29,7 @@ QT_QPA_PLATFORM=offscreen python -m pytest tests   # analysis + UI tests
 | **Time series** | Time-series plot, moving average, exponential smoothing, autocorrelation (ACF) with bounds |
 | **Graphs** | Minitab-style graph gallery: Scatterplot (6 types, optional overlay), Line plot, Histogram (4 types), Boxplot / Individual Value / Interval plots (One or Multiple Y's, Simple or With Groups), Time Series, Probability plot (normal, lognormal, exponential), Bar chart (Simple / Cluster / Stack; counts or a function of a variable), Pie, Matrix plot. Right-click any graph to save it as **SVG, PNG or PDF** or copy it |
 | **Calc & data** | Column calculator (`ln(Weight)/Hours^2`, `if()`, `mean()`, `zscore()`, `lag()`, …), random data (7 distributions), patterned data, probability distributions (PDF / CDF / inverse + plot), standardize, sort, stack, power & sample size |
+| **Local AI (Ollama)** | Built-in chat with a model running on your own machine. Tool-calling models load data, run analyses and restyle graphs in the open window; other models answer from a worksheet summary |
 | **UX** | Command palette (Ctrl/⌘+K), navigator with worksheets, column statistics and session history, split view (session + worksheet), light/dark themes, zoom, collapsible result cards with copy-as-text, session export |
 
 ## Accuracy
@@ -52,9 +53,32 @@ tests/                     analysis + UI tests
 prototype/                 the original PyQt prototype, kept for reference (run from inside that folder)
 ```
 
+### Local AI with Ollama
+
+OpenTab can use a local model through [Ollama](https://ollama.com). Nothing leaves your computer.
+
+```bash
+ollama serve                 # if the Ollama app is not already running
+ollama pull qwen3            # or llama3.1, qwen2.5, mistral-nemo: any model with tool calling
+```
+
+Open **AI / MCP → Local AI Chat (Ollama)…** (Ctrl/⌘+Shift+J, or search "Ollama" in the command palette).
+Pick a model and ask, for example: *"Run a capability analysis on Diameter with LSL 9.6 and USL 10.4. Is the
+process capable?"* The model calls the same tools as the MCP server (`opentab_status`, `opentab_run_analysis`,
+`opentab_style_or_export_graph`, …), so results and graphs appear in the session window.
+The chat window is not modal: you can keep working while the model runs.
+
+- **Server**: defaults to `http://127.0.0.1:11434`, or `OLLAMA_HOST` if set. You can point it at another machine.
+- Keep **Let the model use OpenTab tools** ticked: without it the model can only talk, and the chat tells you
+  when it tried to act. Small models sometimes write a tool call as JSON text; OpenTab runs those too.
+- **Models without tool calling** (such as gemma) are detected automatically. They get a summary of the
+  worksheets and answer in plain text instead.
+- Server, model and the tools checkbox are saved in `~/.opentab/settings.json`.
+
 ### Named headings, macros and plugins
 
-Click the small lower header cell to type a heading; Tab moves to the next name.
+The lower header cell holds the column name and works like a worksheet cell: click it to select it, then type
+(or double-click / F2) to edit; Tab or the arrow keys move to the next name, Delete clears it.
 Paste an Excel range there to put its first line in the header and its remaining
 rows in the sheet, starting at row 1. **Edit → Paste with column headings** does
 this starting at the selected data cell. Normal Ctrl+V in the grid treats every

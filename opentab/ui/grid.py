@@ -96,7 +96,7 @@ class WorksheetModel(QAbstractTableModel):
                 if x:
                     st = fmt_num(S.sd(x)) if len(x) > 1 else "*"
                     extra = f"\nN = {len(x)}  ·  Missing = {n - len(x)}\nMean = {fmt_num(S.mean(x))}  ·  StDev = {st}"
-            return f"{title} — {'numeric' if c.numeric else 'text'}{extra}\nClick lower name band or double-click to name · right-click for options"
+            return f"{title} — {'numeric' if c.numeric else 'text'}{extra}\nClick the name cell to select it, then type or double-click to name · right-click for options"
         return None
 
     def flags(self, index):
@@ -127,7 +127,8 @@ class WorksheetModel(QAbstractTableModel):
 class MinitabHeaderView(QHeaderView):
     """Minitab-style two-band horizontal header:
     - Top band: Column ID tag (`C1`, `C2-T`, `C3`…) — click to select entire column.
-    - Bottom band: Dedicated Column Name row (blank when unnamed, editable inline on click/double-click).
+    - Bottom band: Dedicated Column Name row (blank when unnamed). It behaves like a worksheet cell: one click
+      selects it; double-click, F2 or typing edits it; arrows / Tab move; Delete clears; Ctrl+V pastes.
     """
 
     def __init__(self, grid: "Grid"):
@@ -136,7 +137,9 @@ class MinitabHeaderView(QHeaderView):
         self._hover_sec = -1
         self._hover_bottom = False
         self._edit_sec: int | None = None
+        self._name_sel: int | None = None  # name cell selected (not editing), like a selected worksheet cell
         self._committing = False
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.setMouseTracking(True)
         self.setSectionsClickable(True)
         self.setHighlightSections(True)
@@ -226,6 +229,11 @@ class MinitabHeaderView(QHeaderView):
                 elided = fm.elidedText(cname, Qt.TextElideMode.ElideRight, max(10, txt_rect.width()))
                 painter.drawText(txt_rect, Qt.AlignmentFlag.AlignCenter, elided)
 
+            if self._name_sel == logicalIndex and self._edit_sec != logicalIndex:
+                painter.setPen(QPen(QColor(pal.accent), 2))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRect(bot_rect.adjusted(1, 1, -2, -2))
+
         painter.restore()
 
     # ------------------------------------------------------------------ inline name editing & mouse
@@ -259,9 +267,13 @@ class MinitabHeaderView(QHeaderView):
         if ev.button() == Qt.MouseButton.LeftButton and not self._near_resize_handle(pos):
             sec = self.logicalIndexAt(pos)
             if sec >= 0 and pos.y() >= self.height() // 2:
-                self.start_inline_edit(sec)
+                if self._edit_sec is not None and self._edit_sec != sec:
+                    self._finish_inline_edit()
+                if self._edit_sec != sec:
+                    self.select_name_cell(sec)
                 ev.accept()
                 return
+        self._set_name_sel(None)
         super().mousePressEvent(ev)
 
     def mouseDoubleClickEvent(self, ev):
@@ -273,6 +285,77 @@ class MinitabHeaderView(QHeaderView):
                 ev.accept()
                 return
         super().mouseDoubleClickEvent(ev)
+
+    # ------------------------------------------------------------------ name cell selection (single click)
+    def _set_name_sel(self, sec: int | None) -> None:
+        if sec != self._name_sel:
+            self._name_sel = sec
+            self.viewport().update()
+
+    def select_name_cell(self, sec: int) -> None:
+        ws = self.grid.ws
+        if ws is None or not (0 <= sec < len(ws.cols)):
+            return
+        self.grid.clearSelection()  # only one thing looks selected: this name cell
+        self._set_name_sel(sec)
+        self.setFocus(Qt.FocusReason.MouseFocusReason)
+
+    def _next_visible(self, sec: int, delta: int) -> int:
+        n = len(self.grid.ws.cols) if self.grid.ws is not None else 0
+        nxt = sec + delta
+        while 0 <= nxt < n and self.grid.isColumnHidden(nxt):
+            nxt += delta
+        return nxt if 0 <= nxt < n else sec
+
+    def event(self, ev):
+        # Qt uses Tab for focus changes before keyPressEvent sees it; a selected name cell needs it to move along.
+        if (ev.type() == QEvent.Type.KeyPress and self._name_sel is not None and self._edit_sec is None
+                and ev.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab)):
+            self.keyPressEvent(ev)
+            return True
+        return super().event(ev)
+
+    def keyPressEvent(self, ev):
+        sec = self._name_sel
+        if sec is None or self._edit_sec is not None:
+            super().keyPressEvent(ev)
+            return
+        k, mods = ev.key(), ev.modifiers()
+        if ev.matches(QKeySequence.StandardKey.Paste):
+            text = QGuiApplication.clipboard().text()
+            if any(x in text for x in ("\t", "\n", "\r")):
+                self._set_name_sel(None)
+                self.grid.paste(True, sec)
+            elif text.strip():
+                self.grid.apply_column_name(sec, text.strip())
+                self.viewport().update()
+        elif k == Qt.Key.Key_F2:
+            self.start_inline_edit(sec)
+        elif k in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+            self.grid.apply_column_name(sec, "")
+            self.viewport().update()
+        elif k in (Qt.Key.Key_Left, Qt.Key.Key_Backtab) or (k == Qt.Key.Key_Tab and mods & Qt.KeyboardModifier.ShiftModifier):
+            self._set_name_sel(self._next_visible(sec, -1))
+        elif k in (Qt.Key.Key_Right, Qt.Key.Key_Tab):
+            self._set_name_sel(self._next_visible(sec, 1))
+        elif k in (Qt.Key.Key_Down, Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Escape):
+            self._set_name_sel(None)
+            if k != Qt.Key.Key_Escape:
+                self.grid.setCurrentIndex(self.grid.model_.index(0, sec))
+            self.grid.setFocus()
+        elif ev.text() and ev.text().isprintable() and not mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier):
+            # Typing replaces the name, exactly like typing into a selected worksheet cell.
+            self.start_inline_edit(sec)
+            self._editor.setText(ev.text())
+        else:
+            super().keyPressEvent(ev)
+            return
+        ev.accept()
+
+    def focusOutEvent(self, ev):
+        super().focusOutEvent(ev)
+        if self._edit_sec is None and not self._editor.hasFocus():
+            self._set_name_sel(None)
 
     def _editor_rect(self, sec: int) -> QRect:
         mid_y = self.height() // 2
@@ -291,6 +374,7 @@ class MinitabHeaderView(QHeaderView):
         if self._edit_sec is not None and self._edit_sec != sec:
             self._finish_inline_edit()
         self._edit_sec = sec
+        self._name_sel = sec
         pal = self.grid.app.pal
         self._editor.setStyleSheet(
             f"QLineEdit#headerNameEdit {{ background: {pal.card}; color: {pal.text}; "
@@ -308,6 +392,7 @@ class MinitabHeaderView(QHeaderView):
         self._committing = True
         try:
             self._edit_sec = None
+            self._name_sel = None
             self._editor.hide()
             self.viewport().update()
             self.grid.setFocus()
@@ -321,6 +406,7 @@ class MinitabHeaderView(QHeaderView):
         sec = self._edit_sec
         txt = self._editor.text().strip()
         self._edit_sec = None
+        self._name_sel = None
         self._editor.hide()
         try:
             self.grid.apply_column_name(sec, txt)
