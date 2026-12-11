@@ -25,7 +25,7 @@ impl Alt {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Comparison { None, Tukey, Fisher, Bonferroni }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Kind {
     // Stat > Basic
     Descriptive, Tally, OneSampleZ, OneSampleT, TwoSampleT, PairedT, OneProp, TwoProp, Correlation, Covariance, Normality, OutlierTest, ChiSquare, Variances,

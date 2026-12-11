@@ -29,9 +29,41 @@ cargo test                       # 16 tests incl. cross-checks against SciPy / t
 | **Time series** | Time-series plot, moving average, exponential smoothing, autocorrelation (ACF) with bounds |
 | **Graphs** | Minitab-style graph gallery — choosing a graph first asks for its type: Scatterplot (Simple / With Groups / With Regression / With Regression and Groups / With Connect Line / With Connect and Groups, optional overlay of several Y's), Histogram (Simple / With Fit / With Outline and Groups / With Fit and Groups), Boxplot, Individual Value and Interval plots (One Y or Multiple Y's, Simple or With Groups, up to 4 grouping variables), Time Series (Simple / Multiple / With Groups, optional time-stamp column), Probability plot (Single / Multiple; normal, lognormal, exponential), Bar chart (Simple / Cluster / Stack; counts or a function of a variable), Pie, Matrix plot (Simple / With Groups). **Every graph is customizable after creation** (double-click: colour schemes, per-series colours, fonts, titles, axis labels, gridlines, frame, legend, size) and exports to **SVG** or **PNG**, or copies to the clipboard |
 | **Calc & data** | Column calculator (`ln(Weight)/Hours^2`, `if(Machine = "Machine A", 1, 0)`, `and` / `or`, `mean()`, `zscore()`, `lag()`, `lead()`, `diff()`, …), random data (9 distributions incl. Weibull & lognormal), patterned data, probability distributions (10 distributions; PDF / CDF / inverse + plot), standardize, sort, stack, unstack, transpose, subset worksheet, code / recode, power & sample size |
+| **Local AI (Ollama)** | Built-in chat with a model running on your own machine. Tool-calling models load data, run analyses, draw and restyle graphs in the open window; other models answer from a worksheet summary |
 | **UX** | Command palette (⌘K — search any analysis by name or keyword), repeat last dialog (⌘E), hideable project navigator (⌘B) with optional column inspector, split view top/bottom or left/right (⇧⌘L to switch), light/dark themes, collapsible result cards with copy-as-text, session export as an HTML report with SVG graphs |
 
 ![Command palette](docs/screenshots/command-palette.png)
+
+## Local AI with Ollama
+
+OpenTab can use a local model through [Ollama](https://ollama.com). Nothing leaves your computer.
+
+```bash
+ollama serve                 # if the Ollama app is not already running
+ollama pull qwen3            # or llama3.1, qwen2.5, mistral-nemo: any model with tool calling
+```
+
+Open **AI → Local AI Chat (Ollama)…** (⇧⌘J, or search "Ollama" in the command palette), pick a model and ask,
+for example: *"Draw the pareto chart of Defect"* or *"Run a capability analysis on Diameter with LSL 9.6 and
+USL 10.4. Is the process capable?"* The model uses these tools; results and graphs appear in the Session, and
+worksheet changes can be undone:
+
+| Tool | What it does |
+|---|---|
+| `opentab_status` | Worksheets, columns, session results |
+| `opentab_list_analyses` | Analyses and graphs with the columns each needs |
+| `opentab_get_worksheet` | Column summaries and a slice of rows |
+| `opentab_load_data` | Sample data, a CSV / TSV / Excel file, inline columns or CSV text |
+| `opentab_edit_worksheet` | Calculator formula, sort, subset, rename column |
+| `opentab_run_analysis` | Any analysis or graph, with optional colour scheme, font, title and axis labels |
+| `opentab_style_graph` | Restyle graphs already in the Session |
+
+- Keep **Let the model use OpenTab tools** ticked: without it the model can only talk, and the chat tells you
+  when it tried to act.
+- Small models sometimes write a tool call as JSON text instead of calling it; OpenTab runs those too.
+- Models without tool calling are detected automatically and answer from a worksheet summary instead.
+- The server defaults to `http://127.0.0.1:11434`, or `OLLAMA_HOST`. Server, model and the tools checkbox are
+  saved in `~/.opentab/settings.json`, shared with the Python build.
 
 ## Accuracy
 
@@ -50,6 +82,8 @@ src/analysis/        every analysis -> output blocks (tests, models, spc, graphs
 src/calc.rs          column-calculator expression engine
 src/grid.rs          spreadsheet widget          src/dialogs.rs / tools.rs   analysis & tool dialogs
 src/app.rs           window, navigator, session view, command palette
+src/ollama.rs        Ollama client and agent loop      src/ollama_ui.rs  chat window
+src/ai_tools.rs      tools the local model can call
 src/graph_editor.rs  post-creation graph style editor
 src/svgexport.rs     SVG / PNG graph export and HTML session report
 ```

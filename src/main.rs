@@ -1,3 +1,4 @@
+mod ai_tools;
 mod analysis;
 mod app;
 mod calc;
@@ -5,6 +6,8 @@ mod data;
 mod dialogs;
 mod graph_editor;
 mod grid;
+mod ollama;
+mod ollama_ui;
 mod output;
 mod plotview;
 mod rng;

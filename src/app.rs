@@ -3,6 +3,7 @@ use crate::data::{self, fmt_num, Project, Worksheet};
 use crate::dialogs::{AnalysisDialog, DialogResult};
 use crate::graph_editor::{EditorResult, StyleEditor};
 use crate::grid::{self, Grid, History};
+use crate::ollama_ui::ChatWindow;
 use crate::output::*;
 use crate::theme::{self, Palette};
 use crate::tools::{self, Tool, ToolEvent, ToolKind};
@@ -20,7 +21,7 @@ pub enum View { Session, Sheet }
 #[derive(Clone)]
 enum Cmd {
     Analysis(Kind), Tool(ToolKind), LoadSample, ImportCsv, ExportCsv, ExportExcel, ExportHtml, ExportSession, SaveProject, OpenProject, NewSheet, ToggleTheme,
-    SplitV, SplitH, SplitOrient, ToggleNav, RepeatLast, FillDown, Undo, Redo, ClearSession, ShowShortcuts,
+    SplitV, SplitH, SplitOrient, ToggleNav, RepeatLast, FillDown, Undo, Redo, ClearSession, ShowShortcuts, OllamaChat,
 }
 
 pub const BASIC: &[Kind] = &[Kind::Descriptive, Kind::Tally, Kind::OneSampleZ, Kind::OneSampleT, Kind::TwoSampleT, Kind::PairedT, Kind::OneProp, Kind::TwoProp, Kind::Correlation, Kind::Covariance, Kind::Normality, Kind::OutlierTest, Kind::ChiSquare, Kind::Variances];
@@ -39,6 +40,11 @@ pub const TOOLS: &[ToolKind] = &[ToolKind::Calculator, ToolKind::Random, ToolKin
 
 /// What the user asked to do with a graph in the Session.
 enum PlotAction { Customize, Scheme(&'static str), Font(&'static str), Reset, SaveSvg, SavePng, Copy }
+
+const GITHUB_USER: &str = "abyshergill";
+const GITHUB_PROFILE: &str = "https://github.com/abyshergill";
+const GITHUB_REPO: &str = "https://github.com/abyshergill/OpenTab";
+const GITHUB_ISSUES: &str = "https://github.com/abyshergill/OpenTab/issues";
 
 pub struct App {
     pub project: Project,
@@ -79,6 +85,8 @@ pub struct App {
     ui_scale: f32,
     debug_scroll: Option<f32>,
     themed: Option<bool>,
+    /// Local AI chat window (Ollama).
+    ollama: ChatWindow,
 }
 
 impl App {
@@ -96,7 +104,7 @@ impl App {
             project: Project::new_empty(), sheet: 0, view: View::Session, split: false, split_vertical: true, outputs: vec![], next_id: 1, dark, pal, grid: Grid::default(),
             hist: History::default(), dialog: None, tool: None, saved: HashMap::new(), palette_open: false, palette_q: String::new(), palette_sel: 0,
             shortcuts_open: false, about_open: false, status: "Ready".into(), status_time: 0.0, file: None, show_nav: true, show_nav_columns: false, last_cmd: None, style_edit: None, cell_buf: String::new(), cell_focus: false, scroll_end: false, scroll_to_entry: None,
-            collapsed: HashSet::new(), rename_buf: String::new(), ui_scale: 1.0, debug_scroll: None, themed: Some(true),
+            collapsed: HashSet::new(), rename_buf: String::new(), ui_scale: 1.0, debug_scroll: None, themed: Some(true), ollama: ChatWindow::new(),
         };
         if demo { app.load_sample(); app.run_demo(); }
         let args: Vec<String> = std::env::args().collect();
@@ -112,6 +120,23 @@ impl App {
             if let Some((_, _, c)) = app.all_commands().into_iter().find(|c| c.0.to_lowercase().contains(&q)) { app.exec(c); }
         }
         app
+    }
+
+    /// Run one AI tool call against the live project (called on the UI thread for the Ollama chat).
+    fn ai_tool(&mut self, name: &str, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let (n_out, sheet_before, n_sheets) = (self.outputs.len(), self.sheet, self.project.sheets.len());
+        let mut host = crate::ai_tools::ToolHost { project: &mut self.project, sheet: &mut self.sheet, hist: &mut self.hist, outputs: &mut self.outputs, next_id: &mut self.next_id };
+        let r = crate::ai_tools::call(&mut host, name, args);
+        self.sheet = self.sheet.min(self.project.sheets.len() - 1);
+        if self.sheet != sheet_before || self.project.sheets.len() != n_sheets { self.grid.reset(); }
+        if self.outputs.len() > n_out {
+            self.scroll_end = true;
+            if !self.split { self.view = View::Session; }
+            self.notify(format!("AI ran {}", self.outputs.last().map(|e| e.title.clone()).unwrap_or_default()));
+        } else if r.is_ok() {
+            self.notify(format!("AI used {name}"));
+        }
+        r
     }
 
     fn run_demo(&mut self) {
@@ -322,6 +347,7 @@ impl App {
             Cmd::Redo => self.redo(),
             Cmd::ClearSession => { self.outputs.clear(); self.notify("Session cleared"); }
             Cmd::ShowShortcuts => self.shortcuts_open = true,
+            Cmd::OllamaChat => self.ollama.open(),
         }
     }
 
@@ -339,7 +365,7 @@ impl App {
             ("Open project…", Cmd::OpenProject), ("Save project", Cmd::SaveProject), ("New worksheet", Cmd::NewSheet), ("Repeat last dialog", Cmd::RepeatLast),
             ("Toggle dark / light theme", Cmd::ToggleTheme), ("Split view: Top / Bottom (Session + Worksheet)", Cmd::SplitV), ("Split view: Left / Right (Session + Worksheet)", Cmd::SplitH),
             ("Show / Hide project navigator", Cmd::ToggleNav), ("Fill down selected cells", Cmd::FillDown), ("Undo", Cmd::Undo), ("Redo", Cmd::Redo),
-            ("Clear session output", Cmd::ClearSession), ("Keyboard shortcuts", Cmd::ShowShortcuts)] {
+            ("Clear session output", Cmd::ClearSession), ("Keyboard shortcuts", Cmd::ShowShortcuts), ("Chat with a local AI model (Ollama)…", Cmd::OllamaChat)] {
             v.push((n.to_string(), "Action", c));
         }
         v
@@ -416,6 +442,9 @@ impl App {
                 ui.menu_button("Control Charts", |ui| self.kind_menu(ui, CONTROL));
                 self.kind_menu(ui, QUALITY);
             });
+            ui.menu_button("AI", |ui| {
+                if ui.add(egui::Button::new("Local AI Chat (Ollama)…").shortcut_text("⇧⌘J")).clicked() { cmd = Some(Cmd::OllamaChat); ui.close(); }
+            });
             ui.menu_button("View", |ui| {
                 if ui.button(if self.dark { "Switch to light theme" } else { "Switch to dark theme" }).clicked() { cmd = Some(Cmd::ToggleTheme); ui.close(); }
                 ui.separator();
@@ -431,6 +460,9 @@ impl App {
             ui.menu_button("Help", |ui| {
                 if ui.add(egui::Button::new("Command palette…").shortcut_text("⌘K")).clicked() { self.palette_open = true; self.palette_q.clear(); ui.close(); }
                 if ui.button("Keyboard shortcuts").clicked() { cmd = Some(Cmd::ShowShortcuts); ui.close(); }
+                ui.separator();
+                if ui.button("Contact the author on GitHub…").clicked() { ui.ctx().open_url(egui::OpenUrl::new_tab(GITHUB_PROFILE)); ui.close(); }
+                if ui.button("Report an issue or ask for binaries…").clicked() { ui.ctx().open_url(egui::OpenUrl::new_tab(GITHUB_ISSUES)); ui.close(); }
                 if ui.button("About OpenTab").clicked() { self.about_open = true; ui.close(); }
             });
         });
@@ -863,6 +895,7 @@ impl App {
         if e { self.repeat_last(); }
         if l { self.exec(Cmd::SplitOrient); }
         if b { self.exec(Cmd::ToggleNav); }
+        if ctx.input_mut(|i| i.consume_shortcut(&egui::KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::J))) { self.exec(Cmd::OllamaChat); }
         if z && !ctx.text_edit_focused() { self.redo(); }
         else if !ctx.text_edit_focused() && ctx.input_mut(|i| i.consume_shortcut(&cmd(Key::Z))) { self.undo(); }
     }
@@ -944,7 +977,7 @@ impl App {
                 egui::Grid::new("sc").num_columns(2).spacing([30.0, 8.0]).show(ui, |ui| {
                     for (k, d) in [("⌘K", "Command palette (fuzzy search every analysis & tool)"), ("⌘E", "Repeat last analysis or tool dialog (Minitab shortcut)"),
                         ("⌘S / ⌘O", "Save / open OpenTab project (.otp)"), ("⌘N", "New worksheet"), ("⌘Z / ⇧⌘Z", "Undo / redo"),
-                        ("⇧⌘L", "Switch split orientation (Top/Bottom vs Left/Right)"), ("⌘B", "Show / hide project navigator panel"),
+                        ("⇧⌘L", "Switch split orientation (Top/Bottom vs Left/Right)"), ("⌘B", "Show / hide project navigator panel"), ("⇧⌘J", "Local AI chat (Ollama)"),
                         ("Arrow keys, Tab", "Move in the worksheet (⇧ extends selection)"), ("Type · Enter · F2", "Edit cell ('*' enters a missing numeric value)"),
                         ("⌘C / ⌘X / ⌘V", "Copy / cut / paste cells (Excel & Minitab TSV compatible)"), ("⌘D", "Fill down the selected cells"), ("Delete", "Clear selected cells"),
                         ("⌘A", "Select all cells"), ("Right-click header", "Rename, summarize, sort, convert, insert, hide or delete columns"), ("Double-click header", "Rename column"),
@@ -965,6 +998,13 @@ impl App {
                     ui.add_space(8.0);
                     ui.label("An open-source Minitab-style statistical engineering workbench written in Rust (egui).");
                     ui.label("Descriptive · Hypothesis Tests · Regression · ANOVA · 2^k DOE · PCA · Weibull Reliability\nShewhart & Nelson SPC · Capability Sixpack · Gage R&R (MSA) · Customizable Graphs");
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.horizontal(|ui| { ui.label("Author:"); ui.hyperlink_to(format!("github.com/{GITHUB_USER}"), GITHUB_PROFILE); });
+                    ui.horizontal(|ui| { ui.label("Project:"); ui.hyperlink_to(format!("github.com/{GITHUB_USER}/OpenTab"), GITHUB_REPO); });
+                    ui.add_space(6.0);
+                    ui.label("Want the ready-to-run binaries, or need help using OpenTab?");
+                    ui.horizontal(|ui| { ui.label("Contact me on GitHub or"); ui.hyperlink_to("open an issue", GITHUB_ISSUES); });
                 });
             });
             self.about_open = open;
@@ -1042,6 +1082,7 @@ fn keywords(c: &Cmd) -> &'static str {
             ToolKind::Recode => "code recode map replace categories",
             ToolKind::CreateDOE => "create factorial design doe 2k experiment",
         },
+        Cmd::OllamaChat => "ai llm ollama chat assistant local model ask natural language",
         _ => "",
     }
 }
@@ -1173,6 +1214,11 @@ impl App {
         });
         self.command_palette(&ctx);
         self.modals(&ctx);
+        for req in self.ollama.poll() {
+            let r = self.ai_tool(&req.name, &req.args);
+            let _ = req.reply.send(r);
+        }
+        self.ollama.show(&ctx, &pal);
         let _ = CornerRadius::ZERO;
     }
 }
@@ -1287,6 +1333,37 @@ mod ui_tests {
         h.app.exec(Cmd::ToggleNav); h.frame(vec![]);
         assert!(!h.app.show_nav);
         h.app.show_nav_columns = true; h.app.exec(Cmd::ToggleNav); h.frame(vec![]); h.frame(vec![]);
+    }
+
+    #[test]
+    fn ollama_chat_draws_pareto_in_live_session() {
+        use crate::ollama::test_server::FakeOllama;
+        use serde_json::json;
+        let fake = FakeOllama::start(vec![
+            // qwen2.5-coder style: the call written as JSON text, which must still run
+            json!({"role": "assistant", "content": "```json\n{\"name\": \"opentab_run_analysis\", \"arguments\": {\"kind\": \"Pareto\", \"sheet\": \"abc\", \"a\": \"Defect\"}}\n```"}),
+            json!({"role": "assistant", "content": "Scratch is the most common defect."}),
+        ], false);
+        let mut h = Harness::new(false);
+        h.app.project.sheets[0] = crate::data::Worksheet::from_columns("abc", vec![("Defect".into(),
+            crate::data::Values::Text(["Scratch", "Dent", "Scratch", "Crack", "Scratch"].iter().map(|s| s.to_string()).collect()))]);
+        h.app.ollama.set_host(&fake.host);
+        h.app.exec(Cmd::OllamaChat);
+        for _ in 0..100 { h.frame(vec![]); if h.app.ollama.model() == "llama3.1:latest" { break; } std::thread::sleep(std::time::Duration::from_millis(10)); }
+        assert_eq!(h.app.ollama.model(), "llama3.1:latest", "saved bare model name matched to the installed tag");
+        h.app.ollama.send("Draw the pareto chart on this data");
+        for _ in 0..400 {
+            h.frame(vec![]);
+            if !h.app.ollama.busy() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        h.frame(vec![]);
+        assert!(!h.app.ollama.busy());
+        assert_eq!(h.app.outputs.len(), 1, "{}", h.app.ollama.transcript_text());
+        assert_eq!(h.app.outputs[0].title, "Pareto Chart");
+        assert!(h.app.view == View::Session);
+        assert!(h.app.ollama.transcript_text().contains("Scratch is the most common defect."));
+        assert!(fake.last()["messages"][0]["content"].as_str().unwrap().contains("Defect (text"));
     }
 
     #[test]
