@@ -1,0 +1,38 @@
+# On every push: run the tests, build the release binary and check that it
+# really opens a window (--smoke-test draws 60 frames and closes) on Windows,
+# macOS and Linux. The start-up log is shown as an annotation on the run.
+name: Check
+
+on:
+  push:
+    branches: [rust-implementation]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-0 \
+            libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libgl1-mesa-dev libgl1-mesa-dri mesa-vulkan-drivers xvfb
+      - run: cargo test
+      - run: cargo build --release
+      - name: Start the app (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./Create_Binaries/smoke_test.ps1 target/release/opentab.exe
+      - name: Start the app (macOS / Linux)
+        if: runner.os != 'Windows'
+        run: ./Create_Binaries/smoke_test.sh target/release/opentab

@@ -49,6 +49,21 @@ jobs:
             libxcb-xfixes0-dev libgl1-mesa-dev
           ./Create_Binaries/build_linux.sh
 
+      - name: Check the Windows binary starts
+        if: matrix.name == 'windows'
+        shell: pwsh
+        run: ./Create_Binaries/smoke_test.ps1 (Get-ChildItem Create_Binaries/output/windows/*/OpenTab.exe).FullName
+
+      - name: Check the macOS binary starts
+        if: matrix.name == 'macos'
+        run: ./Create_Binaries/smoke_test.sh Create_Binaries/output/macos/OpenTab.app/Contents/MacOS/OpenTab
+
+      - name: Check the Linux binary starts
+        if: matrix.name == 'linux'
+        run: |
+          sudo apt-get install -y xvfb libgl1-mesa-dri mesa-vulkan-drivers libxkbcommon-x11-0
+          ./Create_Binaries/smoke_test.sh Create_Binaries/output/linux/*/opentab
+
       - uses: actions/upload-artifact@v4
         with:
           name: OpenTab-${{ matrix.name }}
