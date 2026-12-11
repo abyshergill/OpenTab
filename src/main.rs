@@ -1,3 +1,6 @@
+// Release builds on Windows run without a console window.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod ai_tools;
 mod analysis;
 mod app;
@@ -35,13 +38,19 @@ fn render_icon(size: u32) -> Option<(Vec<u8>, resvg::tiny_skia::Pixmap)> {
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--export-icon") {
+        // opentab --export-icon <file.png> [size]   (size defaults to 1024)
         let path = args.get(i + 1).cloned().unwrap_or("icon.png".into());
-        if let Some((_, pm)) = render_icon(1024) { let _ = pm.save_png(&path); println!("wrote {path}"); }
+        let size = args.get(i + 2).and_then(|s| s.parse::<u32>().ok()).unwrap_or(1024).clamp(16, 4096);
+        match render_icon(size) {
+            Some((_, pm)) if pm.save_png(&path).is_ok() => println!("wrote {path}"),
+            _ => { eprintln!("could not write {path}"); std::process::exit(1); }
+        }
         return Ok(());
     }
     let demo = args.iter().any(|a| a == "--demo");
     let mut vp = egui::ViewportBuilder::default()
         .with_title("OpenTab")
+        .with_app_id("opentab")
         .with_inner_size([1360.0, 840.0])
         .with_min_inner_size([960.0, 600.0]);
     if let Some((rgba, _)) = render_icon(256) {

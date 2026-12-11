@@ -2,3 +2,4 @@ target/
 dist/
 shots/
 .DS_Store
+Create_Binaries/output/

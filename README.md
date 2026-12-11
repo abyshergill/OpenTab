@@ -12,9 +12,23 @@ An open-source, Minitab-style statistical workbench written in **Rust** with a m
 ```bash
 cargo run --release              # start with an empty worksheet
 cargo run --release -- --demo    # start with sample data + four example analyses
-cargo test                       # 16 tests incl. cross-checks against SciPy / textbook values
-./scripts/bundle_macos.sh        # build dist/OpenTab.app with an .icns made from assets/icon.svg
+cargo test                       # tests incl. cross-checks against SciPy / textbook values
 ```
+
+## Build the binaries
+
+Ready-to-use binaries with the OpenTab icon are built by the scripts in
+[`Create_Binaries/`](Create_Binaries/README.md). Run the one for the system you are on:
+
+| System  | Command | You get |
+|---------|---------|---------|
+| macOS   | `./Create_Binaries/build_macos.sh` (add `--universal` for Intel + Apple Silicon) | `OpenTab.app` and a `.dmg` |
+| Windows | double-click `Create_Binaries\build_windows.bat` | `OpenTab.exe` (icon built in) and a `.zip` |
+| Linux   | `./Create_Binaries/build_linux.sh` | a `.tar.gz` with an installer and menu entry (and an AppImage if `appimagetool` is installed) |
+
+Everything lands in `Create_Binaries/output/`. Need a binary but can't build one?
+Contact [@abyshergill on GitHub](https://github.com/abyshergill) or
+[open an issue](https://github.com/abyshergill/OpenTab/issues).
 
 ## What's inside
 
@@ -76,6 +90,8 @@ probabilities (Tukey) are computed by numerical integration.
 
 ```
 assets/icon.svg      app icon (SVG; rasterised at runtime with resvg for the window / Dock icon)
+assets/icon.ico      Windows icon, embedded into OpenTab.exe by build.rs
+Create_Binaries/     build scripts for macOS, Windows and Linux binaries
 assets/icons/*.svg   toolbar icons
 src/stats/           distributions, descriptive stats, OLS, eigen-decomposition, studentized range
 src/analysis/        every analysis -> output blocks (tests, models, spc, graphs, misc, extra = DOE / PCA / MSA / Weibull)
