@@ -496,6 +496,7 @@ class MainWindow(QMainWindow):
     def apply_theme(self):
         app = QApplication.instance()
         if app is not None:
+            self._pin_color_scheme(app)
             app.setPalette(build_qpalette(self.pal))
         css = stylesheet(self.pal)
         if self.zoom != 1.0:
@@ -515,6 +516,23 @@ class MainWindow(QMainWindow):
         self.grid.viewport().update()
         self.refresh_tabs()
         self.refresh_nav()
+
+    def _pin_color_scheme(self, app):
+        """Tell Qt which theme OpenTab uses, instead of following the operating system,
+        so a light/dark OS setting can't replace OpenTab's colours (and Windows draws a
+        matching title bar). If the OS theme changes anyway, re-apply OpenTab's palette."""
+        hints = app.styleHints()
+        want = Qt.ColorScheme.Dark if self.dark else Qt.ColorScheme.Light
+        if hasattr(hints, "setColorScheme") and hints.colorScheme() != want:  # Qt 6.8+
+            hints.setColorScheme(want)
+        if not getattr(self, "_scheme_hooked", False) and hasattr(hints, "colorSchemeChanged"):
+            self._scheme_hooked = True
+            hints.colorSchemeChanged.connect(self._on_os_color_scheme)
+
+    def _on_os_color_scheme(self, scheme):
+        want = Qt.ColorScheme.Dark if self.dark else Qt.ColorScheme.Light
+        if scheme != want:
+            self.apply_theme()
 
     def toggle_theme(self):
         self.dark = not self.dark

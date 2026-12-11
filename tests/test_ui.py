@@ -414,3 +414,22 @@ def test_header_name_cell_selects_on_click_and_edits_like_a_cell(win, app):
     QTest.keyClick(hdr, Qt.Key.Key_F2)
     assert hdr._edit_sec == 1
     QTest.keyClick(hdr._editor, Qt.Key.Key_Escape)
+
+
+def test_theme_colours_hold_whatever_the_os_theme(app, win):
+    """First launch dark on a light OS (and the reverse): OpenTab's colours must win."""
+    from PyQt6.QtGui import QPalette
+    hints = app.styleHints()
+    for os_scheme, dark in ((Qt.ColorScheme.Light, True), (Qt.ColorScheme.Dark, False)):
+        if hasattr(hints, "setColorScheme"):
+            hints.setColorScheme(os_scheme)
+        if win.dark != dark:
+            win.toggle_theme()
+        app.processEvents()
+        if hasattr(hints, "setColorScheme"):
+            hints.setColorScheme(os_scheme)  # the OS flips while OpenTab runs
+            app.processEvents()
+        assert app.palette().color(QPalette.ColorRole.Text).name() == win.pal.text.lower()
+        assert app.palette().color(QPalette.ColorRole.WindowText).name() == win.pal.text.lower()
+    if not win.dark:
+        win.toggle_theme()
