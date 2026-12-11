@@ -7,9 +7,9 @@
 # Output: Create_Binaries/output/linux/
 # Needs:  Rust (https://rustup.rs) and the usual GUI build packages, e.g.
 #   Debian/Ubuntu: sudo apt install build-essential pkg-config libxkbcommon-dev \
-#                    libgtk-3-dev libwayland-dev libxcb1-dev libgl1-mesa-dev
+#                    libwayland-dev libxcb1-dev libgl1-mesa-dev
 #   Fedora:        sudo dnf install gcc pkgconf-pkg-config libxkbcommon-devel \
-#                    gtk3-devel wayland-devel libxcb-devel mesa-libGL-devel
+#                    wayland-devel libxcb-devel mesa-libGL-devel
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

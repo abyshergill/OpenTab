@@ -1,0 +1,78 @@
+# Builds OpenTab for macOS, Windows and Linux with the scripts in
+# Create_Binaries/ and attaches the binaries to a GitHub release.
+#
+# Make a release:  git tag v0.1.0 && git push origin v0.1.0
+# Or run it by hand from the Actions tab (binaries are kept as run artifacts).
+name: Release binaries
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            name: macos
+          - os: windows-latest
+            name: windows
+          - os: ubuntu-22.04   # older glibc, so the binary runs on more distributions
+            name: linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build (macOS)
+        if: matrix.name == 'macos'
+        run: ./Create_Binaries/build_macos.sh --universal
+
+      - name: Build (Windows)
+        if: matrix.name == 'windows'
+        shell: pwsh
+        run: ./Create_Binaries/build_windows.ps1
+
+      - name: Build (Linux)
+        if: matrix.name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libxkbcommon-dev \
+            libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libgl1-mesa-dev
+          ./Create_Binaries/build_linux.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenTab-${{ matrix.name }}
+          path: |
+            Create_Binaries/output/macos/*.dmg
+            Create_Binaries/output/windows/*.zip
+            Create_Binaries/output/linux/*.tar.gz
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: OpenTab ${{ github.ref_name }}
+          body: |
+            Ready-to-run OpenTab binaries (Rust build).
+
+            | System | Download | How to start |
+            |---|---|---|
+            | macOS (Apple Silicon + Intel) | `.dmg` | Drag OpenTab to Applications. First launch: right-click OpenTab → **Open** (the app is not notarised). |
+            | Windows | `.zip` | Unzip and double-click `OpenTab.exe`. If SmartScreen warns: **More info** → **Run anyway**. |
+            | Linux (x86-64) | `.tar.gz` | Unpack, then run `./opentab`, or `./install.sh` to add it to your applications menu. |
+
+            Questions or problems: [open an issue](https://github.com/abyshergill/OpenTab/issues) or contact [@abyshergill](https://github.com/abyshergill).
+          files: |
+            Create_Binaries/output/macos/*.dmg
+            Create_Binaries/output/windows/*.zip
+            Create_Binaries/output/linux/*.tar.gz

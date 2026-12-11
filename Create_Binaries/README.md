@@ -14,7 +14,7 @@ All three systems need Rust: https://rustup.rs
 |---------|------------|
 | macOS   | Xcode command-line tools: `xcode-select --install` |
 | Windows | Visual Studio Build Tools with **Desktop development with C++** (the Rust installer offers to add it) |
-| Linux   | GUI build packages. Debian/Ubuntu: `sudo apt install build-essential pkg-config libxkbcommon-dev libgtk-3-dev libwayland-dev libxcb1-dev libgl1-mesa-dev` |
+| Linux   | GUI build packages. Debian/Ubuntu: `sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev libxcb1-dev libgl1-mesa-dev` |
 
 ## macOS
 
@@ -75,3 +75,15 @@ macOS `.icns` and the Linux icons. On Windows, `build.rs` embeds
 
 Can't build it yourself? Contact [@abyshergill on GitHub](https://github.com/abyshergill)
 or [open an issue](https://github.com/abyshergill/OpenTab/issues).
+
+## Automatic releases on GitHub
+
+`.github/workflows/release.yml` runs these same scripts on GitHub's macOS,
+Windows and Linux machines. Push a version tag and the `.dmg`, `.zip` and
+`.tar.gz` are attached to a new release:
+
+```bash
+git tag v0.1.1 && git push origin v0.1.1
+```
+
+Remember to raise `version` in `Cargo.toml` first.
