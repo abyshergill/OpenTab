@@ -119,3 +119,15 @@ git tag v0.1.1 && git push origin v0.1.1
 ```
 
 Remember to raise `version` in `Cargo.toml` first.
+
+## If OpenTab does not start
+
+- A splash window appears as soon as OpenTab starts (on Windows even before the
+  graphics are set up), so you can see it is loading.
+- If DirectX 12 / Vulkan fails, or draws nothing for 30 seconds, OpenTab
+  restarts itself with OpenGL. To always use OpenGL: `OpenTab.exe --renderer glow`
+  (or set the environment variable `OPENTAB_RENDERER=glow`).
+  `OPENTAB_START_TIMEOUT` changes the 30 seconds.
+- Each start is recorded, with timings, in `%LOCALAPPDATA%\OpenTab\opentab.log`
+  on Windows (`~/.opentab/opentab.log` on macOS and Linux). Please attach it to an
+  [issue](https://github.com/abyshergill/OpenTab/issues) if OpenTab won't start.

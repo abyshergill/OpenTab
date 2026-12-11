@@ -90,9 +90,9 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, demo: bool) -> Self {
-        egui_extras::install_image_loaders(&cc.egui_ctx);
-        theme::apply(&cc.egui_ctx, &theme::DARK);
+    pub fn new(ctx: &egui::Context, demo: bool) -> Self {
+        egui_extras::install_image_loaders(ctx);
+        theme::apply(ctx, &theme::DARK);
         Self::build(demo)
     }
 
