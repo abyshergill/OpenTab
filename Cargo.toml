@@ -1,6 +1,6 @@
 [package]
 name = "opentab"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "Open-source Minitab-style statistical workbench"
 authors = ["abyshergill <https://github.com/abyshergill>"]
