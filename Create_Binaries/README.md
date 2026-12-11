@@ -26,9 +26,41 @@ All three systems need Rust: https://rustup.rs
 You get `output/macos/OpenTab.app` and `output/macos/OpenTab-<version>-macos-<arch>.dmg`.
 Open the `.dmg` and drag OpenTab into Applications.
 
-The app is signed ad hoc, not with an Apple Developer ID. On another Mac,
-the first launch is blocked: right-click OpenTab → **Open** → **Open**, or run
-`xattr -dr com.apple.quarantine /Applications/OpenTab.app`.
+### "Apple could not verify OpenTab is free of malware"
+
+By default the app is signed ad hoc, not with an Apple Developer ID, so a
+**downloaded** copy shows this warning (a copy you built yourself does not).
+To open it anyway, once:
+
+1. Click **Done** in the warning.
+2. Open **System Settings → Privacy & Security**, scroll down to the message
+   about OpenTab and click **Open Anyway**, then confirm.
+
+Or in Terminal: `xattr -dr com.apple.quarantine /Applications/OpenTab.app`.
+(Since macOS 15, right-click → Open no longer skips the warning.)
+
+### Removing the warning for everyone: sign and notarize
+
+This needs an [Apple Developer Program](https://developer.apple.com/programs/)
+membership (US$99 a year).
+
+1. In Xcode → Settings → Accounts → Manage Certificates, create a
+   **Developer ID Application** certificate.
+2. Create an app-specific password at [account.apple.com](https://account.apple.com)
+   → Sign-In and Security → App-Specific Passwords.
+3. Build signed and notarized on your Mac:
+
+   ```bash
+   xcrun notarytool store-credentials opentab --apple-id you@example.com --team-id TEAMID
+   MACOS_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
+   APPLE_NOTARY_PROFILE=opentab ./Create_Binaries/build_macos.sh --universal
+   ```
+
+4. Or let GitHub do it on every release: export the certificate from Keychain
+   Access as a `.p12`, then add these repository secrets (GitHub → Settings →
+   Secrets and variables → Actions): `MACOS_CERT_P12` (the output of
+   `base64 -i cert.p12`), `MACOS_CERT_PASSWORD`, `APPLE_ID`, `APPLE_TEAM_ID`,
+   `APPLE_APP_PASSWORD`. Without these secrets, releases stay ad-hoc signed.
 
 ## Windows
 

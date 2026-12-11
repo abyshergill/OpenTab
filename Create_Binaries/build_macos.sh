@@ -7,6 +7,14 @@
 # Output: Create_Binaries/output/macos/
 # Needs:  Rust (https://rustup.rs) and the Xcode command-line tools
 #         (xcode-select --install). Nothing else.
+#
+# Signing and notarization (removes the "Apple could not verify OpenTab"
+# warning; needs an Apple Developer Program membership). Set these before
+# running, otherwise the app is only signed ad hoc:
+#   MACOS_SIGN_IDENTITY   "Developer ID Application: Your Name (TEAMID)"
+#   and for notarization, either
+#   APPLE_NOTARY_PROFILE  a profile saved with `xcrun notarytool store-credentials`
+#   or APPLE_ID + APPLE_TEAM_ID + APPLE_APP_PASSWORD (an app-specific password)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -69,10 +77,17 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 
-# Ad-hoc signature: Apple Silicon refuses to run unsigned apps. This is not a
-# Developer ID signature, so a downloaded copy still needs right-click > Open
-# the first time (see Create_Binaries/README.md).
-codesign --force --deep --sign - "$APP"
+SIGN_ID="${MACOS_SIGN_IDENTITY:-}"
+if [[ -n "$SIGN_ID" ]]; then
+  echo "==> Signing with $SIGN_ID (hardened runtime)"
+  codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$APP"
+else
+  # Ad-hoc signature: Apple Silicon refuses to run unsigned apps. A downloaded
+  # copy still shows "Apple could not verify..." (see Create_Binaries/README.md).
+  echo "==> Signing ad hoc (set MACOS_SIGN_IDENTITY for a Developer ID signature)"
+  codesign --force --deep --sign - "$APP"
+fi
+codesign --verify --strict "$APP"
 
 echo "==> Creating the .dmg"
 DMG="$OUT/OpenTab-$VERSION-macos-$ARCH.dmg"
@@ -82,6 +97,25 @@ ln -s /Applications "$WORK/dmg/Applications"
 rm -f "$DMG"
 hdiutil create -quiet -volname "OpenTab $VERSION" -srcfolder "$WORK/dmg" -ov -format UDZO "$DMG"
 rm -rf "$WORK"
+
+if [[ -n "$SIGN_ID" ]]; then
+  codesign --force --timestamp --sign "$SIGN_ID" "$DMG"
+  NOTARY=()
+  if [[ -n "${APPLE_NOTARY_PROFILE:-}" ]]; then
+    NOTARY=(--keychain-profile "$APPLE_NOTARY_PROFILE")
+  elif [[ -n "${APPLE_ID:-}" && -n "${APPLE_TEAM_ID:-}" && -n "${APPLE_APP_PASSWORD:-}" ]]; then
+    NOTARY=(--apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD")
+  fi
+  if [[ ${#NOTARY[@]} -gt 0 ]]; then
+    echo "==> Notarizing with Apple (usually a few minutes)"
+    xcrun notarytool submit "$DMG" "${NOTARY[@]}" --wait
+    xcrun stapler staple "$DMG"
+    xcrun stapler staple "$APP" || echo "(could not staple the .app itself; the .dmg is stapled)"
+    spctl --assess --type open --context context:primary-signature -v "$DMG"
+  else
+    echo "(signed but not notarized: set APPLE_NOTARY_PROFILE, or APPLE_ID + APPLE_TEAM_ID + APPLE_APP_PASSWORD)"
+  fi
+fi
 
 echo
 echo "Done:"

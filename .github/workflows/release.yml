@@ -26,13 +26,42 @@ jobs:
           - os: ubuntu-22.04   # older glibc, so the binary runs on more distributions
             name: linux
     runs-on: ${{ matrix.os }}
+    env:
+      MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
+      # Optional: with these repository secrets the Mac app is signed with your
+      # Developer ID and notarized by Apple, so macOS opens it without warnings.
+      #   MACOS_CERT_P12      base64 of your "Developer ID Application" .p12
+      #   MACOS_CERT_PASSWORD password of that .p12
+      #   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD  for notarization
+      - name: Import the Developer ID certificate (macOS)
+        if: matrix.name == 'macos' && env.MACOS_CERT_P12 != ''
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          KC="$RUNNER_TEMP/signing.keychain-db"; KP="$(uuidgen)"
+          security create-keychain -p "$KP" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KP" "$KC"
+          echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KP" "$KC"
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          ID="$(security find-identity -v -p codesigning "$KC" | sed -n 's/.*"\(Developer ID Application:.*\)".*/\1/p' | head -1)"
+          echo "MACOS_SIGN_IDENTITY=$ID" >> "$GITHUB_ENV"
+
       - name: Build (macOS)
         if: matrix.name == 'macos'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: ./Create_Binaries/build_macos.sh --universal
 
       - name: Build (Windows)
@@ -82,7 +111,7 @@ jobs:
 
             | System | Download | How to start |
             |---|---|---|
-            | macOS (Apple Silicon + Intel) | `.dmg` | Drag OpenTab to Applications. First launch: right-click OpenTab → **Open** (the app is not notarised). |
+            | macOS (Apple Silicon + Intel) | `.dmg` | Drag OpenTab to Applications. If macOS says it "could not verify" OpenTab: click **Done**, open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** (or run `xattr -dr com.apple.quarantine /Applications/OpenTab.app`). |
             | Windows | `.zip` | Unzip and double-click `OpenTab.exe`. If SmartScreen warns: **More info** → **Run anyway**. |
             | Linux (x86-64) | `.tar.gz` | Unpack, then run `./opentab`, or `./install.sh` to add it to your applications menu. |
 
