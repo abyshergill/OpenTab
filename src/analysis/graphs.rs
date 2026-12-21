@@ -61,7 +61,8 @@ pub fn box_plot(title: &str, xlabel: &str, ylabel: &str, groups: &[(String, Vec<
         outs.extend(o.into_iter().map(|y| [x, y]));
     }
     if !outs.is_empty() { p.items.push(Item::Points { name: "Outliers".into(), pts: outs, tone: Tone::Danger, radius: 3.0 }); }
-    if show_mean { p.items.push(Item::Points { name: "Mean".into(), pts: means, tone: Tone::Warn, radius: 5.0 }); }
+    p.box_mean = means;
+    p.show_mean = show_mean;
     p
 }
 
@@ -72,6 +73,9 @@ pub fn normal_prob_plot(title: &str, xlabel: &str, data: &[f64]) -> PlotSpec {
     let pts: Vec<[f64; 2]> = s.iter().zip(&pp).map(|(x, p)| [*x, norm_ppf(*p)]).collect();
     let (m, sdv) = (mean(&s), sd(&s));
     let (lo, hi) = (s[0], s[s.len() - 1]);
+    if lo == hi || !(sdv > 0.0) {
+        return PlotSpec::new(title, xlabel, "Normal score (z)").with(Item::Points { name: "Data".into(), pts, tone: Tone::Series(0), radius: 3.5 });
+    }
     let line = vec![[lo, (lo - m) / sdv], [hi, (hi - m) / sdv]];
     PlotSpec::new(title, xlabel, "Normal score (z)")
         .with(Item::Line { name: "Fit".into(), pts: line, tone: Tone::Danger, dashed: false, width: 2.0 })
@@ -101,7 +105,7 @@ struct Cells { cells: Vec<Cell>, ticks: Vec<(f64, String)>, legend: bool, w: f64
 
 fn build_cells(ws: &Worksheet, ys: &[usize], gcols: &[usize]) -> Result<Cells, String> {
     let m = ys.len();
-    let mut out = Cells { cells: vec![], ticks: vec![], legend: m > 1, w: 0.55 / m as f64 };
+    let mut out = Cells { cells: vec![], ticks: vec![], legend: m > 1, w: if gcols.is_empty() { 0.55 } else { 0.55 / m as f64 } };
     if gcols.is_empty() {
         for (j, &c) in ys.iter().enumerate() {
             let d = ws.nums(c);
@@ -184,6 +188,7 @@ fn prob_series(dist: &str, nm: &str, data: &[f64]) -> Result<(String, String, Ve
     } else {
         let (m, sdv) = (mean(&s), sd(&s));
         let pts = s.iter().zip(&pp).map(|(x, p)| [*x, norm_ppf(*p)]).collect();
+        need(s[0] != s[s.len() - 1] && sdv > 0.0, &format!("“{nm}” needs variation to fit a {dist} probability plot."))?;
         (if dist == "Lognormal" { format!("ln({nm})") } else { nm.to_string() }, "Normal score (z)".into(), pts,
             vec![[s[0], (s[0] - m) / sdv], [s[s.len() - 1], (s[s.len() - 1] - m) / sdv]])
     })
@@ -248,6 +253,7 @@ pub fn run(kind: Kind, ws: &Worksheet, p: &Params) -> Res {
             let yl = if ys.len() == 1 { ws.col_label(ys[0]) } else { "Data".into() };
             let mut sp = PlotSpec::new(&title, &join_names(ws, &gcols), &yl);
             sp.x_ticks = cs.ticks.clone();
+            sp.limit_cells = cs.cells.iter().map(|c| (c.x, cs.w, cs.ticks.iter().position(|t| (t.0 - c.x.round()).abs() < 1e-9).unwrap_or(0))).collect();
             sp.legend = cs.legend;
             let mut seen = vec![];
             let (mut outs, mut means): (Vec<[f64; 2]>, Vec<[f64; 2]>) = (vec![], vec![]);
@@ -284,7 +290,8 @@ pub fn run(kind: Kind, ws: &Worksheet, p: &Params) -> Res {
                 for (s, pts) in ser_means { if pts.len() > 1 { sp.items.push(Item::Line { name: String::new(), pts, tone: Tone::Series(s), dashed: true, width: 1.5 }); } }
             } else {
                 if !outs.is_empty() { sp.items.push(Item::Points { name: "Outliers".into(), pts: outs, tone: Tone::Danger, radius: 3.0 }); }
-                sp.items.push(Item::Points { name: "Mean".into(), pts: means, tone: Tone::Warn, radius: if kind == Boxplot { 5.0 } else { 6.0 } });
+                if kind == Boxplot { sp.box_mean = means; sp.show_mean = p.show_mean; }
+                else { sp.items.push(Item::Points { name: "Mean".into(), pts: means, tone: Tone::Warn, radius: 6.0 }); }
                 sp.legend = true;
             }
             out.push(Block::Plot(sp));
@@ -424,7 +431,7 @@ pub fn run(kind: Kind, ws: &Worksheet, p: &Params) -> Res {
                     .with(Item::Line { name: "Fit".into(), pts: line, tone: Tone::Danger, dashed: false, width: 2.0 })
                     .with(Item::Points { name: "Data".into(), pts, tone: Tone::Series(0), radius: 3.5 })));
             } else {
-                let mut sp = PlotSpec::new(&format!("{dist} Probability Plot of {}", join_names(ws, &cols)), "Data", "");
+                let mut sp = PlotSpec::new(&format!("{dist} Probability Plot of {}", join_names(ws, &cols)), if dist == "Lognormal" { "ln(Data)" } else { "Data" }, "");
                 for (i, &c) in cols.iter().enumerate() {
                     let nm = ws.col_label(c);
                     let (_, yl, pts, line) = prob_series(dist, &nm, &ws.nums(c))?;
@@ -502,5 +509,317 @@ pub fn run(kind: Kind, ws: &Worksheet, p: &Params) -> Res {
         }
         _ => return Err("Not a graph".into()),
     }
+    if kind != PieChart { apply_references(kind, ws, p, &mut out)?; }
     Ok(out)
+}
+
+/// Copy the dialog's reference lines and limits onto every generated panel. Column limits are resolved to numbers
+/// now, so later worksheet edits cannot change a graph already in the Session.
+fn apply_references(kind: Kind, ws: &Worksheet, p: &Params, out: &mut [Block]) -> Result<(), String> {
+    use Kind::*;
+    let xs = reference_values(&p.ref_x, "X")?;
+    let ys = reference_values(&p.ref_y, "Y")?;
+    let groups: Vec<usize> = match kind {
+        Boxplot | IndividualValue | IntervalPlot if kind.has_groups(p.variant) => p.b.clone(),
+        BarChart => p.a.first().copied().into_iter().collect(),
+        _ => vec![],
+    };
+    for b in out.iter_mut() {
+        let Block::Plot(plot) = b else { continue };
+        if plot.x_ticks.is_empty() { plot.ref_x = xs.clone(); }
+        if plot.y_ticks.is_empty() { plot.ref_y = ys.clone(); }
+        plot.limits_on_x = kind == Histogram;
+        plot.limit_sheet = ws.name.clone();
+        plot.limit_groups = groups.clone();
+        plot.lower_limit = match p.lower_limit_col { None => p.lower_limit.clone(), Some(c) => column_limit(ws, plot, c, p.lower_limit_ordered)? };
+        plot.upper_limit = match p.upper_limit_col { None => p.upper_limit.clone(), Some(c) => column_limit(ws, plot, c, p.upper_limit_ordered)? };
+        plot.limit_segments()?;
+    }
+    Ok(())
+}
+
+/// Read limits from a numeric column as limit text for `plot`. With grouping columns (and `ordered` off) each
+/// group's rows must hold one value; otherwise the column is one shared value or a list in display order.
+pub fn column_limit(ws: &Worksheet, plot: &PlotSpec, index: usize, ordered: bool) -> Result<String, String> {
+    need(index < ws.cols.len() && ws.cols[index].is_numeric(), "Select a valid numeric limit column.")?;
+    let name = { let n = ws.col_label(index); if n.trim().is_empty() { format!("C{}", index + 1) } else { n } };
+    let mut values = ws.num_opt(index);
+    let used: Vec<f64> = values.iter().flatten().copied().collect();
+    need(!used.is_empty() && used.iter().all(|v| v.is_finite()), &format!("{name}: select a column with finite numeric limits."))?;
+    let groups = &plot.limit_groups;
+    if !groups.is_empty() && !ordered {
+        need(groups.iter().all(|&c| c < ws.cols.len()), "Grouping column unavailable. Recreate the graph.")?;
+        let labels = group_labels(ws, groups);
+        let mut by_group: Vec<(String, Vec<f64>)> = vec![];
+        for (label, value) in labels.iter().zip(&values) {
+            let (Some(l), Some(v)) = (label, value) else { continue };
+            match by_group.iter_mut().find(|g| &g.0 == l) {
+                Some(g) => { if !g.1.contains(v) { g.1.push(*v); } }
+                None => by_group.push((l.clone(), vec![*v])),
+            }
+        }
+        let mut res = vec![];
+        for (_, label) in &plot.x_ticks {
+            let found = by_group.iter().find(|g| &g.0 == label).map(|g| g.1.as_slice()).unwrap_or(&[]);
+            if found.len() != 1 {
+                let reason = if found.is_empty() { "missing" } else { "conflicting" };
+                return Err(format!("{name}: {reason} limits for group {label}. Use one value per group or select display order."));
+            }
+            res.push(value_text(found[0]));
+        }
+        return Ok(res.join(", "));
+    }
+    if used.iter().all(|v| *v == used[0]) { return Ok(value_text(used[0])); }
+    need(!plot.x_ticks.is_empty(), &format!("{name}: this graph requires one common value per limit."))?;
+    while values.last() == Some(&None) { values.pop(); }
+    need(values.iter().all(|v| v.is_some()), &format!("{name}: supply a compact list without blanks in display order."))?;
+    Ok(values.iter().flatten().map(|v| value_text(*v)).collect::<Vec<_>>().join(", "))
+}
+
+#[cfg(test)]
+mod reference_tests {
+    use super::*;
+    use crate::data::Values;
+    use crate::graph_editor::StyleEditor;
+    use Kind::*;
+
+    struct T { ws: Worksheet, x: usize, y: usize, g: usize, h: usize }
+    fn add(ws: &mut Worksheet, name: &str, v: Values) -> usize { ws.set_column(name, v); ws.find(name).unwrap() }
+    fn num(v: &[f64]) -> Values { Values::Num(v.iter().map(|x| Some(*x)).collect()) }
+    fn text(v: &[&str]) -> Values { Values::Text(v.iter().map(|s| s.to_string()).collect()) }
+    fn rep<T: Clone>(v: &[T], n: usize) -> Vec<T> { (0..n).flat_map(|_| v.iter().cloned()).collect() }
+    fn setup() -> T {
+        let mut ws = Worksheet::from_columns("Measurements", vec![]);
+        let x = add(&mut ws, "Index", num(&(1..=12).map(|v| v as f64).collect::<Vec<_>>()));
+        let y = add(&mut ws, "Length", num(&[7., 6., 9., 5., 8., 9., 9., 8., 7., 5., 4., 9.]));
+        let g = add(&mut ws, "Shift", text(&rep(&["A", "B"], 6)));
+        let h = add(&mut ws, "Line", text(&rep(&["L", "L", "R", "R"], 3)));
+        T { ws, x, y, g, h }
+    }
+    fn plot(kind: Kind, ws: &Worksheet, p: &Params) -> Result<PlotSpec, String> {
+        run(kind, ws, p)?.into_iter().find_map(|b| if let Block::Plot(s) = b { Some(s) } else { None }).ok_or("no plot".into())
+    }
+    fn valid_svg(spec: &PlotSpec) -> String {
+        let svg = crate::svgexport::to_svg(spec);
+        resvg::usvg::Tree::from_str(&svg, &resvg::usvg::Options::default()).expect("invalid SVG");
+        svg
+    }
+    fn bounds(spec: &PlotSpec) -> Vec<(Option<f64>, Option<f64>)> { spec.limit_segments().unwrap().into_iter().map(|r| (r.2, r.3)).collect() }
+
+    #[test]
+    fn column_limits() {
+        let mut t = setup();
+        for k in [Boxplot, IndividualValue, IntervalPlot, BarChart] {
+            let mut p = Params::new(k);
+            let group = add(&mut t.ws, "Reversed", text(&rep(&["B", "A"], 6)));
+            if k == BarChart { p.a = vec![group]; } else { p.a = vec![t.y]; p.b = vec![group]; p.variant = 1; }
+            p.lower_limit_col = Some(add(&mut t.ws, "LSL", num(&rep(&[2., 1.], 6))));
+            p.upper_limit_col = Some(add(&mut t.ws, "USL", num(&[12.; 12])));
+            let spec = plot(k, &t.ws, &p).unwrap();
+            assert_eq!(bounds(&spec), vec![(Some(1.), Some(12.)), (Some(2.), Some(12.))], "{k:?}");
+            let strokes = spec.limit_strokes();
+            assert_eq!(strokes.len(), 3);
+            assert!(strokes[0].0.is_none() && strokes[0].3 == "Upper Limit", "shared upper limit spans the axis");
+            valid_svg(&spec);
+            p.upper_limit_col = None; p.upper_limit = "15".into();
+            assert_eq!(plot(k, &t.ws, &p).unwrap().limit_segments().unwrap()[0].3, Some(15.));
+            let lsl = p.lower_limit_col.unwrap();
+            t.ws.cols[lsl].set_str(0, "8");
+            assert!(plot(k, &t.ws, &p).err().unwrap_or_default().contains("conflicting"));
+            assert_eq!(spec.clone().limit_segments().unwrap()[1].2, Some(2.), "a saved graph keeps its resolved limits");
+            p.lower_limit_col = Some(add(&mut t.ws, "List", num(&[3., 4.])));
+            p.lower_limit_ordered = true;
+            assert_eq!(bounds(&plot(k, &t.ws, &p).unwrap()).iter().map(|b| b.0).collect::<Vec<_>>(), vec![Some(3.), Some(4.)]);
+        }
+    }
+
+    #[test]
+    fn equal_bounds_are_drawn_once() {
+        let t = setup();
+        let mut p = Params::new(Boxplot);
+        p.a = vec![t.y]; p.b = vec![t.g]; p.variant = 1;
+        for (lo, hi, count) in [("5", "5", 1), ("5,6", "5,6", 2), ("2,2", "7,7", 2), ("2,3", "2,7", 3), ("2", "2,7", 2), ("", "7", 1)] {
+            p.lower_limit = lo.into(); p.upper_limit = hi.into();
+            assert_eq!(plot(Boxplot, &t.ws, &p).unwrap().limit_strokes().len(), count, "{lo} / {hi}");
+        }
+        p.lower_limit = "8".into(); p.upper_limit = "7".into();
+        assert!(plot(Boxplot, &t.ws, &p).is_err());
+    }
+
+    #[test]
+    fn reject_bad_columns() {
+        let mut t = setup();
+        let mut p = Params::new(Boxplot);
+        p.a = vec![t.y]; p.b = vec![t.g]; p.variant = 1;
+        let blank = add(&mut t.ws, "Blank", Values::Num(vec![]));
+        let missing_b = add(&mut t.ws, "Missing B", Values::Num(vec![Some(3.), None, Some(3.)]));
+        for c in [t.g, usize::MAX, blank, missing_b] {
+            p.lower_limit_col = Some(c);
+            assert!(plot(Boxplot, &t.ws, &p).is_err(), "column {c}");
+        }
+    }
+
+    #[test]
+    fn optional_box_mean() {
+        let t = setup();
+        for v in 0..Boxplot.variants().len() {
+            let mut p = Params::new(Boxplot);
+            p.a = vec![t.y, t.x]; p.b = vec![t.g]; p.variant = v; p.lower_limit = "0".into(); p.upper_limit = "15".into();
+            let hidden = plot(Boxplot, &t.ws, &p).unwrap();
+            assert!(!hidden.show_mean);
+            let has_mean = |s: &PlotSpec| s.drawn_items().iter().any(|i| matches!(i, Item::Points { name, .. } if name == "Mean"));
+            assert!(!has_mean(&hidden) && !valid_svg(&hidden).contains(">Mean<"));
+            p.show_mean = true;
+            let mut shown = plot(Boxplot, &t.ws, &p).unwrap();
+            assert!(has_mean(&shown) && valid_svg(&shown).contains(">Mean<"));
+            assert_eq!(shown.drawn_items().len(), hidden.drawn_items().len() + 1);
+            shown.show_mean = false;
+            assert!(!has_mean(&shown));
+        }
+        let mut p = Params::new(IntervalPlot);
+        p.a = vec![t.y];
+        assert!(plot(IntervalPlot, &t.ws, &p).unwrap().items.iter().any(|i| matches!(i, Item::Points { name, .. } if name == "Mean")), "interval plots always show means");
+    }
+
+    #[test]
+    fn one_limit_per_group() {
+        let mut t = setup();
+        let mut p = Params::new(Boxplot);
+        p.a = vec![t.y]; p.b = vec![add(&mut t.ws, "Group", text(&rep(&["A", "B", "C", "D"], 3)))]; p.variant = 1;
+        p.lower_limit = "30,35,32,38".into(); p.upper_limit = "75,85,68,92".into();
+        let spec = plot(Boxplot, &t.ws, &p).unwrap();
+        let strokes = spec.limit_strokes();
+        assert_eq!(strokes.len(), 8);
+        for (i, (s, height)) in strokes.iter().zip([75., 30., 85., 35., 68., 32., 92., 38.]).enumerate() {
+            assert_eq!(s.2, height);
+            assert!((s.0.unwrap() - (1 + i / 2) as f64).abs() < 1e-9 && (s.1.unwrap() - 0.55).abs() < 1e-9);
+        }
+        assert_eq!(valid_svg(&spec).matches(">Upper Limit<").count(), 1, "one legend entry per limit");
+        p.lower_limit = "30,*,30,30".into();
+        assert_eq!(plot(Boxplot, &t.ws, &p).unwrap().limit_segments().unwrap()[1].2, None);
+        for bad in ["1 2", "1 2 3 100", "nan"] {
+            p.lower_limit = bad.into();
+            assert!(plot(Boxplot, &t.ws, &p).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn limits_per_cell_with_multiple_y() {
+        let t = setup();
+        let mut p = Params::new(Boxplot);
+        p.a = vec![t.y, t.x]; p.b = vec![t.g]; p.variant = 3;
+        p.lower_limit = "1,2".into(); p.upper_limit = "10 11 12 13".into();
+        let want: Vec<(Option<f64>, Option<f64>)> = [(1., 10.), (1., 11.), (2., 12.), (2., 13.)].iter().map(|(a, b)| (Some(*a), Some(*b))).collect();
+        assert_eq!(bounds(&plot(Boxplot, &t.ws, &p).unwrap()), want);
+    }
+
+    #[test]
+    fn parser() {
+        assert_eq!(reference_values(" -2, 0; 1e-3 0 ", "X").unwrap(), vec![-2., 0., 0.001]);
+        assert!(reference_values("", "X").unwrap().is_empty());
+        for bad in ["abc", "1, nan", "inf", "1e999", "---"] { assert!(reference_values(bad, "Y").is_err(), "{bad}"); }
+    }
+
+    #[test]
+    fn every_graph_takes_references() {
+        let mut t = setup();
+        let third = add(&mut t.ws, "Third", num(&(0..12).map(|v| v as f64).collect::<Vec<_>>()));
+        let categorical = [Boxplot, IntervalPlot, IndividualValue, BarChart];
+        for k in crate::app::GRAPHS.iter().copied().chain([TimeSeriesPlot]) {
+            for v in 0..k.variants().len().max(1) {
+                let mut p = Params::new(k);
+                p.variant = v;
+                p.a = vec![t.y, t.x]; p.b = vec![t.x]; p.c = Some(t.g);
+                if categorical.contains(&k) { p.b = vec![t.g]; }
+                if matches!(k, BarChart | PieChart) { p.a = vec![t.g]; p.b = vec![]; p.c = Some(t.h); }
+                if k == MatrixPlot { p.a.push(third); }
+                p.ref_x = "-4, 14".into(); p.ref_y = "0 19".into();
+                p.lower_limit = "1".into(); p.upper_limit = "10".into();
+                let blocks = run(k, &t.ws, &p).unwrap_or_else(|e| panic!("{k:?} / {v}: {e}"));
+                assert!(!blocks.is_empty());
+                for b in blocks {
+                    let Block::Plot(spec) = b else { continue };
+                    let svg = valid_svg(&spec);
+                    if k == PieChart { assert!(spec.ref_x.is_empty() && spec.ref_y.is_empty()); continue; }
+                    assert_eq!(spec.limit_axis(), if k == Histogram { "X" } else { "Y" }, "{k:?} / {v}");
+                    assert!(spec.limit_strokes().iter().any(|s| s.3 == "Upper Limit"));
+                    assert_eq!(spec.ref_x, if categorical.contains(&k) { vec![] } else { vec![-4., 14.] }, "{k:?} / {v}");
+                    assert_eq!(spec.ref_y, vec![0., 19.]);
+                    assert!(svg.contains(">19<"), "{k:?} / {v}: reference value label");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exports_keep_references_and_built_in_limits() {
+        let mut spec = PlotSpec::new("Limits", "", "").with(Item::HLine { name: "UCL".into(), y: 5.0, tone: Tone::Danger, dashed: false });
+        spec.ref_y = vec![7.25];
+        assert!(valid_svg(&spec).contains("7.25"));
+        assert!(crate::svgexport::to_png(&spec).map_or(false, |b| b.len() > 1000));
+        spec.ref_y.clear();
+        assert!(!valid_svg(&spec).contains("7.25"));
+        assert_eq!(spec.items.len(), 1, "built-in limits are separate from reference lines");
+        let mut pareto = PlotSpec::new("Pareto", "", "");
+        pareto.pareto_total = Some(50.0);
+        pareto.ref_y = vec![70.0];
+        assert!(valid_svg(&pareto).contains(">70<"));
+    }
+
+    #[test]
+    fn probability_plots_need_variation() {
+        let mut t = setup();
+        let mut p = Params::new(ProbPlot);
+        p.a = vec![add(&mut t.ws, "Flat", num(&[3.; 8]))];
+        for d in [0, 1] {
+            p.dist = d;
+            assert!(plot(ProbPlot, &t.ws, &p).err().unwrap_or_default().contains("variation"));
+        }
+        assert!(normal_prob_plot("Flat", "x", &[3.; 8]).items.iter().all(|i| matches!(i, Item::Points { .. })));
+        p.a = vec![t.y, t.x]; p.variant = 1;
+        assert_eq!(plot(ProbPlot, &t.ws, &p).unwrap().x_label, "ln(Data)");
+        p.ref_y = "bad".into();
+        assert!(plot(ProbPlot, &t.ws, &p).err().unwrap_or_default().contains("Y reference"));
+    }
+
+    #[test]
+    fn editor_changes_only_this_graph() {
+        let mut t = setup();
+        let mut p = Params::new(Boxplot);
+        p.a = vec![t.y]; p.b = vec![t.g]; p.variant = 1;
+        let usl = add(&mut t.ws, "USL", num(&rep(&[10., 11.], 6)));
+        let mut target = plot(Boxplot, &t.ws, &p).unwrap();
+        let mut ed = StyleEditor::new(0, 0, &target, 1, Some(t.ws.clone()));
+        assert!(ed.has_refs() && !ed.work.show_mean);
+        ed.work.show_mean = true;
+        ed.apply_to(&mut target, true);
+        assert!(!target.show_mean, "style-only applies keep the graph's own content");
+        ed.apply_to(&mut target, false);
+        assert!(target.show_mean);
+        ed.upper_src = (Some(usl), false);
+        ed.update_refs();
+        assert!(ed.ref_error.is_none());
+        ed.apply_to(&mut target, false);
+        assert_eq!(target.limit_segments().unwrap().iter().map(|r| r.3).collect::<Vec<_>>(), vec![Some(10.), Some(11.)]);
+
+        let mut spec = PlotSpec::new("Original", "", "");
+        spec.ref_y = vec![3.];
+        let mut ed = StyleEditor::new(0, 0, &spec, 1, None);
+        ed.ref_y_text = "bad".into();
+        ed.update_refs();
+        assert!(ed.ref_error.is_some(), "invalid text blocks Apply");
+        ed.ref_y_text.clear();
+        ed.lower_text = "30".into(); ed.upper_text = "75".into(); ed.ref_x_text = "2, 4".into();
+        ed.update_refs();
+        assert!(ed.ref_error.is_none());
+        assert_eq!(spec.ref_y, vec![3.]);
+        ed.apply_to(&mut spec, true);
+        assert_eq!(spec.ref_y, vec![3.]);
+        ed.apply_to(&mut spec, false);
+        assert_eq!((spec.lower_limit.as_str(), spec.upper_limit.as_str()), ("30", "75"));
+        assert_eq!((spec.ref_x.clone(), spec.ref_y.clone()), (vec![2., 4.], vec![]));
+        let mut pie = PlotSpec::new("Pie", "", "");
+        pie.pie = Some(vec![("A".into(), 1.0)]);
+        assert!(!StyleEditor::new(0, 0, &pie, 1, None).has_refs());
+    }
 }

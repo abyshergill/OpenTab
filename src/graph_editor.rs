@@ -1,12 +1,14 @@
 //! Post-creation graph appearance editor: colour schemes, per-series colours, typography, labels and layout,
 //! with a live preview. Opened by double-clicking a graph or its "Colors & Fonts" button.
+use crate::analysis::graphs::column_limit;
+use crate::data::Worksheet;
 use crate::output::*;
 use crate::plotview::{self, Colors};
 use crate::theme::Palette;
 use egui::{Color32, RichText, Ui};
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tab { Colors, Fonts, Layout }
+pub enum Tab { Colors, Fonts, Layout, Refs }
 
 pub struct StyleEditor {
     /// Output entry id and block index of the graph being edited.
@@ -16,14 +18,58 @@ pub struct StyleEditor {
     pub work: PlotSpec,
     pub apply_all: bool,
     pub siblings: usize,
-    tab: Tab,
+    pub tab: Tab,
+    /// Text of the Reference Lines tab, applied to `work` whenever it parses.
+    pub lower_text: String,
+    pub upper_text: String,
+    pub ref_x_text: String,
+    pub ref_y_text: String,
+    /// Limit source: (column, read as display-order list). None = the typed text.
+    pub lower_src: (Option<usize>, bool),
+    pub upper_src: (Option<usize>, bool),
+    pub ref_error: Option<String>,
+    /// The worksheet the graph came from, if it is still open (to read limits from a column).
+    pub sheet: Option<Worksheet>,
 }
 
 pub enum EditorResult { None, Cancel, Apply }
 
 impl StyleEditor {
-    pub fn new(entry_id: usize, block: usize, spec: &PlotSpec, siblings: usize) -> Self {
-        StyleEditor { entry_id, block, work: spec.clone(), apply_all: false, siblings, tab: Tab::Colors }
+    pub fn new(entry_id: usize, block: usize, spec: &PlotSpec, siblings: usize, sheet: Option<Worksheet>) -> Self {
+        let join = |v: &[f64]| v.iter().map(|x| value_text(*x)).collect::<Vec<_>>().join(", ");
+        StyleEditor {
+            entry_id, block, work: spec.clone(), apply_all: false, siblings, tab: Tab::Colors,
+            lower_text: spec.lower_limit.clone(), upper_text: spec.upper_limit.clone(), ref_x_text: join(&spec.ref_x), ref_y_text: join(&spec.ref_y),
+            lower_src: (None, false), upper_src: (None, false), ref_error: None, sheet,
+        }
+    }
+    /// Whether this graph gets the Reference Lines tab (not pies, not graphs with two categorical axes).
+    pub fn has_refs(&self) -> bool { self.work.supports_references() }
+
+    /// Parse the Reference Lines tab into the working copy; keep the error to show (and block Apply) otherwise.
+    pub fn update_refs(&mut self) {
+        let parsed = (|| -> Result<(Vec<f64>, Vec<f64>, String, String), String> {
+            let rx = if self.work.x_ticks.is_empty() { reference_values(&self.ref_x_text, "X")? } else { self.work.ref_x.clone() };
+            let ry = if self.work.y_ticks.is_empty() { reference_values(&self.ref_y_text, "Y")? } else { self.work.ref_y.clone() };
+            let limit = |src: (Option<usize>, bool), text: &str| match (src.0, &self.sheet) {
+                (Some(c), Some(ws)) => column_limit(ws, &self.work, c, src.1),
+                _ => Ok(text.to_string()),
+            };
+            let (lo, hi) = (limit(self.lower_src, &self.lower_text)?, limit(self.upper_src, &self.upper_text)?);
+            let mut probe = PlotSpec::new("", "", "");
+            probe.x_ticks = self.work.x_ticks.clone(); probe.y_ticks = self.work.y_ticks.clone(); probe.items = self.work.items.clone();
+            probe.limit_cells = self.work.limit_cells.clone(); probe.limits_on_x = self.work.limits_on_x;
+            probe.lower_limit = lo.clone(); probe.upper_limit = hi.clone();
+            probe.limit_segments()?;
+            Ok((rx, ry, lo, hi))
+        })();
+        match parsed {
+            Ok((rx, ry, lo, hi)) => {
+                self.ref_error = None;
+                self.work.ref_x = rx; self.work.ref_y = ry; self.work.lower_limit = lo; self.work.upper_limit = hi;
+            }
+            Err(e) => self.ref_error = Some(e),
+        }
     }
 
     /// Copy the edited properties onto `target`. `style_only` keeps the target's own text (title, labels, subtitle).
@@ -36,6 +82,11 @@ impl StyleEditor {
             target.y_label = self.work.y_label.clone();
             target.height = self.work.height;
             target.style = self.work.style.clone();
+            target.show_mean = self.work.show_mean;
+            target.lower_limit = self.work.lower_limit.clone();
+            target.upper_limit = self.work.upper_limit.clone();
+            target.ref_x = self.work.ref_x.clone();
+            target.ref_y = self.work.ref_y.clone();
         }
     }
 
@@ -54,10 +105,11 @@ impl StyleEditor {
                         ui.selectable_value(&mut self.tab, Tab::Colors, "Colors & Palette");
                         ui.selectable_value(&mut self.tab, Tab::Fonts, "Fonts & Labels");
                         ui.selectable_value(&mut self.tab, Tab::Layout, "Layout & Polish");
+                        if self.has_refs() { ui.selectable_value(&mut self.tab, Tab::Refs, "Reference Lines"); }
                     });
                     ui.separator();
                     egui::ScrollArea::vertical().id_salt("style_tabs").max_height(430.0).show(ui, |ui| {
-                        match self.tab { Tab::Colors => self.colors_tab(ui, pal), Tab::Fonts => self.fonts_tab(ui), Tab::Layout => self.layout_tab(ui) }
+                        match self.tab { Tab::Colors => self.colors_tab(ui, pal), Tab::Fonts => self.fonts_tab(ui), Tab::Layout => self.layout_tab(ui), Tab::Refs => self.refs_tab(ui, pal) }
                     });
                     // ---------- live preview ----------
                     let ui = &mut cols[1];
@@ -76,7 +128,9 @@ impl StyleEditor {
                     if ui.button("Reset to Theme Defaults").clicked() { self.work.style = GraphStyle::default(); }
                     if self.siblings > 1 { ui.checkbox(&mut self.apply_all, format!("Apply palette & font style to all {} graphs in this result", self.siblings)); }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(egui::Button::new(RichText::new("Apply Changes  ▸").strong().color(Color32::WHITE)).fill(pal.accent).min_size(egui::vec2(140.0, 32.0))).clicked() { res = EditorResult::Apply; }
+                        if ui.add(egui::Button::new(RichText::new("Apply Changes  ▸").strong().color(Color32::WHITE)).fill(pal.accent).min_size(egui::vec2(140.0, 32.0))).clicked() {
+                            if self.ref_error.is_some() { self.tab = Tab::Refs; } else { res = EditorResult::Apply; }
+                        }
                         if ui.button("Cancel").clicked() { res = EditorResult::Cancel; }
                     });
                 });
@@ -151,8 +205,44 @@ impl StyleEditor {
         ui.label(RichText::new("The app draws serif / sans families with its built-in sans font and “Mono” families with its monospace font; SVG, PNG and HTML exports use the exact family.").small().weak());
     }
 
+    fn refs_tab(&mut self, ui: &mut Ui, pal: &Palette) {
+        ui.label("Use displayed axis units, separated by spaces or commas. Clear a field to remove its lines. Only this graph changes.");
+        if !self.work.x_ticks.is_empty() {
+            let order = self.work.x_ticks.iter().map(|t| t.1.clone()).collect::<Vec<_>>().join(" → ");
+            ui.label(RichText::new(format!("One shared value or one per group, left to right. Use * to skip.\n{order}")).small().color(pal.muted));
+        }
+        ui.add_space(4.0);
+        let axis = self.work.limit_axis();
+        let grouped = !self.work.limit_groups.is_empty();
+        egui::Grid::new("refs").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+            for lower in [true, false] {
+                ui.label(format!("{} ({axis}):", if lower { "Lower limit" } else { "Upper limit" }));
+                ui.horizontal(|ui| {
+                    let (text, src) = if lower { (&mut self.lower_text, &mut self.lower_src) } else { (&mut self.upper_text, &mut self.upper_src) };
+                    if let Some(ws) = &self.sheet {
+                        crate::dialogs::limit_source(ui, if lower { "ed_lo_src" } else { "ed_hi_src" }, ws, grouped, &mut src.0, &mut src.1);
+                    }
+                    if src.0.is_none() { ui.add(egui::TextEdit::singleline(text).desired_width(200.0).hint_text("Optional")); }
+                });
+                ui.end_row();
+            }
+            if self.work.x_ticks.is_empty() {
+                ui.label("X (vertical):"); ui.add(egui::TextEdit::singleline(&mut self.ref_x_text).desired_width(260.0).hint_text("e.g. 9.5, 10, 10.5")); ui.end_row();
+            }
+            if self.work.y_ticks.is_empty() {
+                ui.label("Y (horizontal):"); ui.add(egui::TextEdit::singleline(&mut self.ref_y_text).desired_width(260.0).hint_text("e.g. 9.5, 10, 10.5")); ui.end_row();
+            }
+        });
+        self.update_refs();
+        if let Some(e) = &self.ref_error {
+            ui.add_space(4.0);
+            ui.label(RichText::new(format!("⚠  {e}")).color(pal.danger));
+        }
+    }
+
     fn layout_tab(&mut self, ui: &mut Ui) {
         let w = &mut self.work;
+        if !w.box_mean.is_empty() { ui.checkbox(&mut w.show_mean, "Show mean"); }
         let st = &mut w.style;
         egui::Grid::new("layout").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
             ui.label("Line thickness:"); ui.add(egui::DragValue::new(&mut st.line_scale).range(0.4..=3.0).speed(0.02).suffix(" ×")); ui.end_row();

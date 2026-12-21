@@ -34,12 +34,12 @@ pub const NONPAR: &[Kind] = &[Kind::MannWhitney, Kind::KruskalWallis, Kind::Wilc
 pub const TSERIES: &[Kind] = &[Kind::TimeSeriesPlot, Kind::MovingAverage, Kind::ExpSmooth, Kind::Acf];
 pub const GRAPHS: &[Kind] = &[Kind::Scatter, Kind::LinePlot, Kind::Histogram, Kind::Boxplot, Kind::IndividualValue, Kind::IntervalPlot, Kind::ProbPlot, Kind::BarChart, Kind::PieChart, Kind::MatrixPlot];
 pub const CONTROL: &[Kind] = &[Kind::IMR, Kind::XbarR, Kind::XbarS, Kind::PChart, Kind::NPChart, Kind::CChart, Kind::UChart];
-pub const QUALITY: &[Kind] = &[Kind::RunChart, Kind::Capability, Kind::CapabilitySixpack, Kind::GageRR, Kind::Pareto];
+pub const QUALITY: &[Kind] = &[Kind::RunChart, Kind::Capability, Kind::CapabilitySixpack, Kind::GageRR, Kind::AttributeAgreement, Kind::Pareto];
 pub const TOOLS: &[ToolKind] = &[ToolKind::Calculator, ToolKind::Random, ToolKind::Pattern, ToolKind::ProbDist, ToolKind::Standardize, ToolKind::Sort, ToolKind::Stack,
-    ToolKind::Unstack, ToolKind::Transpose, ToolKind::Subset, ToolKind::Recode, ToolKind::CreateDOE];
+    ToolKind::Unstack, ToolKind::Transpose, ToolKind::Subset, ToolKind::Recode, ToolKind::CreateDOE, ToolKind::GagePlan, ToolKind::AttributePlan];
 
 /// What the user asked to do with a graph in the Session.
-enum PlotAction { Customize, Scheme(&'static str), Font(&'static str), Reset, SaveSvg, SavePng, Copy }
+enum PlotAction { Customize, References, Scheme(&'static str), Font(&'static str), Reset, SaveSvg, SavePng, Copy }
 
 const GITHUB_USER: &str = "abyshergill";
 const GITHUB_PROFILE: &str = "https://github.com/abyshergill";
@@ -429,7 +429,12 @@ impl App {
                     self.kind_menu(ui, DOE);
                 });
                 ui.menu_button("Control Charts", |ui| self.kind_menu(ui, CONTROL));
-                ui.menu_button("Quality Tools & MSA", |ui| self.kind_menu(ui, QUALITY));
+                ui.menu_button("Quality Tools & MSA", |ui| {
+                    if ui.button("Create Gage R&R Worksheet…").clicked() { cmd = Some(Cmd::Tool(ToolKind::GagePlan)); ui.close(); }
+                    if ui.button("Create Attribute Agreement Worksheet…").clicked() { cmd = Some(Cmd::Tool(ToolKind::AttributePlan)); ui.close(); }
+                    ui.separator();
+                    self.kind_menu(ui, QUALITY);
+                });
                 ui.menu_button("Reliability / Survival", |ui| self.kind_menu(ui, RELIAB));
                 ui.menu_button("Multivariate", |ui| self.kind_menu(ui, MULTIVAR));
                 ui.menu_button("Nonparametrics", |ui| self.kind_menu(ui, NONPAR));
@@ -440,6 +445,8 @@ impl App {
             ui.menu_button("Graph", |ui| self.kind_menu(ui, GRAPHS));
             ui.menu_button("Quality", |ui| {
                 ui.menu_button("Control Charts", |ui| self.kind_menu(ui, CONTROL));
+                if ui.button("Create Gage R&R Worksheet…").clicked() { cmd = Some(Cmd::Tool(ToolKind::GagePlan)); ui.close(); }
+                if ui.button("Create Attribute Agreement Worksheet…").clicked() { cmd = Some(Cmd::Tool(ToolKind::AttributePlan)); ui.close(); }
                 self.kind_menu(ui, QUALITY);
             });
             ui.menu_button("AI", |ui| {
@@ -787,7 +794,12 @@ impl App {
         let Some(Block::Plot(spec)) = entry.blocks.get_mut(bi) else { return };
         let fname: String = spec.title.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
         match act {
-            PlotAction::Customize => { self.style_edit = Some(StyleEditor::new(id, bi, spec, siblings)); }
+            PlotAction::Customize | PlotAction::References => {
+                let sheet = self.project.sheets.iter().find(|s| !spec.limit_sheet.is_empty() && s.name == spec.limit_sheet).cloned();
+                let mut ed = StyleEditor::new(id, bi, spec, siblings, sheet);
+                if matches!(act, PlotAction::References) && ed.has_refs() { ed.tab = crate::graph_editor::Tab::Refs; }
+                self.style_edit = Some(ed);
+            }
             PlotAction::Scheme(k) => {
                 spec.style.palette_name = k.into(); spec.style.custom_colors.clear();
                 let label = COLOR_PRESETS.iter().find(|p| p.0 == k).map(|p| p.1).unwrap_or(k);
@@ -942,6 +954,15 @@ impl App {
                     if !self.split { self.view = View::Session; }
                     self.tool = None;
                 }
+                ToolEvent::SheetWithOutput(mut e, m) => {
+                    e.id = self.next_id; self.next_id += 1;
+                    self.outputs.push(e);
+                    self.sheet = self.project.sheets.len() - 1;
+                    self.view = View::Sheet;
+                    self.grid.reset();
+                    self.tool = None;
+                    self.notify(m);
+                }
                 ToolEvent::NewSheet(m) => {
                     self.sheet = self.project.sheets.len() - 1;
                     self.view = View::Sheet;
@@ -981,7 +1002,7 @@ impl App {
                         ("Arrow keys, Tab", "Move in the worksheet (⇧ extends selection)"), ("Type · Enter · F2", "Edit cell ('*' enters a missing numeric value)"),
                         ("⌘C / ⌘X / ⌘V", "Copy / cut / paste cells (Excel & Minitab TSV compatible)"), ("⌘D", "Fill down the selected cells"), ("Delete", "Clear selected cells"),
                         ("⌘A", "Select all cells"), ("Right-click header", "Rename, summarize, sort, convert, insert, hide or delete columns"), ("Double-click header", "Rename column"),
-                        ("Double-click graph", "Customize graph colors, palettes, fonts, labels & layout"), ("Right-click graph", "Quick color scheme, quick font family, or export PNG / SVG")] {
+                        ("Double-click graph", "Customize graph colors, palettes, fonts, labels & layout"), ("Right-click graph", "Reference lines / limits, quick color scheme, quick font family, or export PNG / SVG")] {
                         ui.label(RichText::new(k).strong().color(pal.accent)); ui.label(d); ui.end_row();
                     }
                 });
@@ -1050,6 +1071,7 @@ fn keywords(c: &Cmd) -> &'static str {
             Kind::Capability => "cpk ppk cp pp six sigma process capability specification",
             Kind::CapabilitySixpack => "sixpack capability spc normality cpk ppk",
             Kind::GageRR => "msa gage r&r repeatability reproducibility operators parts anova",
+            Kind::AttributeAgreement => "msa attribute agreement appraisers ratings kappa fleiss pass fail standard false accept reject",
             Kind::Pareto => "defects 80 20 ranking quality cumulative",
             Kind::TimeSeriesPlot => "time series trend sequence",
             Kind::MovingAverage => "smoothing forecast moving average ma",
@@ -1081,6 +1103,8 @@ fn keywords(c: &Cmd) -> &'static str {
             ToolKind::Subset => "filter where condition subset rows",
             ToolKind::Recode => "code recode map replace categories",
             ToolKind::CreateDOE => "create factorial design doe 2k experiment",
+            ToolKind::GagePlan => "msa gage r&r study worksheet plan operators parts trials randomize",
+            ToolKind::AttributePlan => "msa attribute agreement study worksheet plan appraisers items standards randomize",
         },
         Cmd::OllamaChat => "ai llm ollama chat assistant local model ask natural language",
         _ => "",
@@ -1107,6 +1131,7 @@ fn plot_card(ui: &mut egui::Ui, spec: &PlotSpec, id: &str, pal: &Palette) -> Opt
         if resp.double_clicked() { act = Some(PlotAction::Customize); }
         resp.context_menu(|ui| {
             if ui.button("Customize colors & fonts…").clicked() { act = Some(PlotAction::Customize); ui.close(); }
+            if spec.supports_references() && ui.button("Reference Lines / Limits…").clicked() { act = Some(PlotAction::References); ui.close(); }
             ui.menu_button("Quick color scheme", |ui| {
                 for (k, label, _) in COLOR_PRESETS {
                     if ui.add(egui::Button::selectable(spec.style.palette_name == *k, *label)).clicked() { act = Some(PlotAction::Scheme(k)); ui.close(); }
@@ -1364,6 +1389,35 @@ mod ui_tests {
         assert!(h.app.view == View::Session);
         assert!(h.app.ollama.transcript_text().contains("Scratch is the most common defect."));
         assert!(fake.last()["messages"][0]["content"].as_str().unwrap().contains("Defect (text"));
+    }
+
+    #[test]
+    fn graphs_with_limits_and_study_worksheets_render() {
+        let mut h = Harness::new(true);
+        let ws = h.app.project.sheets[0].clone(); // Machine, Batch, Diameter, Hours, Weight
+        let mut p = Params::new(Kind::Boxplot);
+        p.a = vec![2]; p.b = vec![0]; p.variant = 1; p.show_mean = true;
+        p.lower_limit = "9.8".into(); p.upper_limit = "10.1, 10.2, 10.3".into(); p.ref_y = "10".into();
+        let mut h2 = Params::new(Kind::Histogram);
+        h2.a = vec![2]; h2.lower_limit = "9.9".into(); h2.upper_limit = "9.9".into(); h2.ref_y = "5".into();
+        h.app.outputs.clear();
+        for (k, p) in [(Kind::Boxplot, p), (Kind::Histogram, h2)] {
+            let blocks = analysis::run(k, &ws, &p).unwrap_or_else(|e| panic!("{e}"));
+            h.app.push_output(k.title(), &ws.name, blocks);
+        }
+        h.app.view = View::Session;
+        h.frame(vec![]); h.frame(vec![]);
+        h.app.plot_action(&h.ctx.clone(), 0, 0, PlotAction::References);
+        let ed = h.app.style_edit.as_ref().expect("editor opens");
+        assert!(ed.tab == crate::graph_editor::Tab::Refs && ed.sheet.is_some());
+        h.frame(vec![]); h.frame(vec![]);
+        assert!(h.app.style_edit.as_ref().unwrap().ref_error.is_none());
+        h.app.style_edit = None;
+        for t in [ToolKind::GagePlan, ToolKind::AttributePlan] {
+            h.app.exec(Cmd::Tool(t));
+            h.frame(vec![]); h.frame(vec![]);
+            assert!(h.app.tool.is_some());
+        }
     }
 
     #[test]

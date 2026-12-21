@@ -3,6 +3,7 @@ pub mod extra;
 pub mod graphs;
 pub mod misc;
 pub mod models;
+pub mod msa;
 pub mod spc;
 pub mod tests;
 
@@ -34,7 +35,7 @@ pub enum Kind {
     // Nonparametric
     MannWhitney, KruskalWallis, Wilcoxon,
     // Quality & MSA
-    RunChart, IMR, XbarR, XbarS, PChart, NPChart, CChart, UChart, Capability, CapabilitySixpack, GageRR, Pareto,
+    RunChart, IMR, XbarR, XbarS, PChart, NPChart, CChart, UChart, Capability, CapabilitySixpack, GageRR, AttributeAgreement, Pareto,
     // Time series
     TimeSeriesPlot, MovingAverage, ExpSmooth, Acf,
     // Graph
@@ -53,7 +54,7 @@ impl Kind {
             Descriptive => "Display Descriptive Statistics", Tally => "Tally Individual Variables", OneSampleZ => "1-Sample Z", OneSampleT => "1-Sample t", TwoSampleT => "2-Sample t",
             OutlierTest => "Outlier Test (Grubbs)", FactorialAnova => "Analyze Factorial Design (DOE)", PCA => "Principal Components Analysis",
             WeibullAnalysis => "Distribution Analysis (Weibull)", NPChart => "NP Chart", UChart => "U Chart",
-            CapabilitySixpack => "Capability Sixpack (Normal)", GageRR => "Gage R&R Study (Crossed)",
+            CapabilitySixpack => "Capability Sixpack (Normal)", GageRR => "Gage R&R Study (Crossed)", AttributeAgreement => "Attribute Agreement Analysis",
             PairedT => "Paired t", OneProp => "1 Proportion", TwoProp => "2 Proportions", Correlation => "Correlation", Covariance => "Covariance",
             Normality => "Normality Test", ChiSquare => "Chi-Square Test for Association", Variances => "Test for Equal Variances",
             Regression => "Regression", FittedLine => "Fitted Line Plot", OneWayAnova => "One-Way ANOVA", TwoWayAnova => "Two-Way ANOVA",
@@ -81,6 +82,7 @@ impl Kind {
             UChart => "Control chart for defects per inspection unit across variable sample sizes.",
             CapabilitySixpack => "All-in-one SPC control charts, normality test, run chart and Cp/Cpk/Pp/Ppk capability summary.",
             GageRR => "Crossed ANOVA Measurement Systems Analysis (%Contribution, %StudyVar, %Tolerance, ndc and 4 MSA plots).",
+            AttributeAgreement => "Agreement of appraisers' category ratings within, between and against known standards. One row per rating; standards are optional.",
             TwoSampleT => "Compare the means of two independent groups.",
             PairedT => "Compare two measurements taken on the same units.",
             OneProp => "Test or estimate a single proportion from counts of events.",
@@ -187,6 +189,7 @@ impl Kind {
             OutlierTest | WeibullAnalysis | PCA => vec![slot('a', "Variables", true, true)],
             FactorialAnova => vec![slot('a', "Response (Y)", false, true), slot('b', "Factors (2 or more)", true, false)],
             GageRR => vec![slot('a', "Measurement data", false, true), slot('c', "Part numbers", false, false), slot('d', "Operators", false, false)],
+            AttributeAgreement => vec![slot('a', "Results / ratings", false, false), slot('c', "Test items", false, false), slot('d', "Appraisers", false, false), slot('b', "Standards (optional)", false, false)],
             CapabilitySixpack => vec![slot('a', "Variable", false, true)],
             NPChart => vec![slot('a', "Number of defectives", false, true), slot('b', "Subgroup sizes (optional)", false, true)],
             UChart => vec![slot('a', "Number of defects", false, true), slot('b', "Inspection units / subgroup sizes (optional)", false, true)],
@@ -281,6 +284,18 @@ pub struct Params {
     pub bars_fn: bool,
     /// Gage R&R process tolerance (USL − LSL), optional.
     pub tolerance: String,
+    /// Boxplot: draw the mean of each box.
+    pub show_mean: bool,
+    /// Graph limits: typed values, or read from a numeric column (`*_col`). `*_ordered` reads the column as a
+    /// list in display order instead of matching its rows to the groups.
+    pub lower_limit: String, pub upper_limit: String,
+    pub lower_limit_col: Option<usize>, pub upper_limit_col: Option<usize>,
+    pub lower_limit_ordered: bool, pub upper_limit_ordered: bool,
+    /// Reference lines in displayed axis units, separated by spaces or commas.
+    pub ref_x: String, pub ref_y: String,
+    /// Attribute agreement: column of trial IDs (None = infer from row order) and the "good" rating.
+    pub trial_col: Option<usize>,
+    pub good_value: String,
 }
 
 impl Params {
@@ -293,6 +308,8 @@ impl Params {
             events1: 10.0, trials1: 50.0, events2: 15.0, trials2: 50.0, p0: 0.5,
             dist: 0, stat: ColStat::Mean, effect: 1.0, sigma: 1.0, power: 0.9, nsample: 20.0, ss_mode: 0,
             variant: 0, overlay: false, bars_fn: false, tolerance: String::new(),
+            show_mean: false, lower_limit: String::new(), upper_limit: String::new(), lower_limit_col: None, upper_limit_col: None,
+            lower_limit_ordered: false, upper_limit_ordered: false, ref_x: String::new(), ref_y: String::new(), trial_col: None, good_value: String::new(),
         };
         match kind {
             Kind::Capability | Kind::Descriptive | Kind::FactorialAnova | Kind::PCA => p.flag1 = true,
@@ -358,6 +375,7 @@ pub fn run(kind: Kind, ws: &Worksheet, p: &Params) -> Res {
         | MannWhitney | KruskalWallis | Wilcoxon => tests::run(kind, ws, p),
         Regression | FittedLine | OneWayAnova | TwoWayAnova => models::run(kind, ws, p),
         RunChart | IMR | XbarR | XbarS | PChart | CChart | Capability | Pareto => spc::run(kind, ws, p),
+        AttributeAgreement => msa::analyze(ws, p, p.trial_col, Some(p.good_value.trim()).filter(|g| !g.is_empty())),
         Scatter | LinePlot | Histogram | Boxplot | IndividualValue | IntervalPlot | ProbPlot | BarChart | PieChart | MatrixPlot | TimeSeriesPlot => graphs::run(kind, ws, p),
         MovingAverage | ExpSmooth | Acf | ColumnStats | SampleSize => misc::run(kind, ws, p),
     }

@@ -1,5 +1,5 @@
 //! Renders a PlotSpec with egui_plot (or a custom painter for pie charts), honouring its GraphStyle.
-use crate::output::{parse_hex, GraphStyle, Item, PlotSpec, Tone};
+use crate::output::{limit_color, parse_hex, value_text, GraphStyle, Item, PlotSpec, Tone};
 use crate::theme::Palette;
 use egui::{Color32, FontFamily, FontId, Pos2, RichText, Sense, Stroke, TextStyle, Ui, Vec2};
 use egui_plot::{AxisHints, Bar, BarChart, BoxElem, BoxPlot, BoxSpread, Corner, GridMark, HLine, HPlacement, Legend, Line, LineStyle, Plot, PlotPoint, PlotPoints, Points, Polygon, Text, VLine};
@@ -126,14 +126,21 @@ pub fn show(ui: &mut Ui, spec: &PlotSpec, id: &str, pal: &Palette) -> egui::Resp
             let marks: Vec<f64> = spec.x_ticks.iter().map(|t| t.0).collect();
             plot = plot.x_grid_spacer(move |_| marks.iter().map(|v| GridMark { value: *v, step_size: 1.0 }).collect());
         }
-        let show_legend = (spec.legend || st.legend_pos != "best") && st.legend_pos != "none";
+        // reference lines and limits are drawn apart from the statistical items, so editing never removes built-in lines
+        let strokes = spec.limit_strokes();
+        let limits_x = spec.limit_axis() == "X";
+        let ref_x: &[f64] = if spec.x_ticks.is_empty() { &spec.ref_x } else { &[] };
+        let ref_y: &[f64] = if spec.y_ticks.is_empty() { &spec.ref_y } else { &[] };
+        for v in ref_x.iter().chain(strokes.iter().filter(|s| limits_x && s.0.is_none()).map(|s| &s.2)) { plot = plot.include_x(*v); }
+        for v in ref_y.iter().chain(strokes.iter().filter(|s| !limits_x || s.0.is_some()).map(|s| &s.2)) { plot = plot.include_y(*v); }
+        let show_legend = (!strokes.is_empty() || spec.legend || st.legend_pos != "best") && st.legend_pos != "none";
         if show_legend {
             let corner = match st.legend_pos.as_str() { "upper left" => Corner::LeftTop, "lower right" => Corner::RightBottom, "lower left" => Corner::LeftBottom, _ => Corner::RightTop };
             plot = plot.legend(Legend::default().position(corner).text_style(TextStyle::Body));
         }
         let (lw, mk, alpha) = (st.line_scale.max(0.3), st.marker_scale.max(0.3), (st.bar_alpha.clamp(0.15, 1.0) * 255.0) as u8);
         let resp = plot.show(ui, |pu| {
-            for item in &spec.items {
+            for item in &spec.drawn_items() {
                 match item {
                     Item::Line { name, pts, tone, dashed, width } => {
                         let pts: Vec<[f64; 2]> = pts.iter().filter(|p| p[0].is_finite() && p[1].is_finite()).copied().collect();
@@ -190,8 +197,41 @@ pub fn show(ui: &mut Ui, spec: &PlotSpec, id: &str, pal: &Palette) -> egui::Resp
                     }
                 }
             }
+            let width = 1.25 * lw;
+            for (center, w, v, name) in &strokes {
+                let c = limit_color(name, pal.dark);
+                match (center, w) {
+                    (Some(x), Some(w)) => pu.line(Line::new(name.to_string(), PlotPoints::from(vec![[x - w / 2.0, *v], [x + w / 2.0, *v]])).color(c).width(width).style(LineStyle::dashed_loose())),
+                    _ if limits_x => pu.vline(VLine::new(name.to_string(), *v).color(c).width(width).style(LineStyle::dashed_loose())),
+                    _ => pu.hline(HLine::new(name.to_string(), *v).color(c).width(width).style(LineStyle::dashed_loose())),
+                }
+            }
+            for x in ref_x { pu.vline(VLine::new("", *x).color(cols.danger).width(width).style(LineStyle::dashed_loose())); }
+            for y in ref_y { pu.hline(HLine::new("", *y).color(cols.danger).width(width).style(LineStyle::dashed_loose())); }
         });
         let frame = *resp.transform.frame();
+        {
+            // value labels at the end of each limit / reference line, on a plot-coloured backing
+            let painter = ui.painter_at(frame);
+            let font = FontId::new(st.tick_size, family(st));
+            let at = |x: f64, y: f64| resp.transform.position_from_point(&PlotPoint::new(x, y));
+            let label = |pos: Pos2, anchor: egui::Align2, text: String, color: Color32| {
+                let galley = painter.layout_no_wrap(text, font.clone(), color);
+                let rect = anchor.anchor_size(pos, galley.size());
+                painter.rect_filled(rect.expand(1.5), 2.0, fill(cols.plot_bg, 217));
+                painter.galley(rect.min, galley, color);
+            };
+            for (center, w, v, name) in &strokes {
+                let c = limit_color(name, pal.dark);
+                match (center, w) {
+                    (Some(x), Some(w)) => label(at(x + w / 2.0, *v) + Vec2::new(3.0, 0.0), egui::Align2::LEFT_CENTER, value_text(*v), c),
+                    _ if limits_x => label(Pos2::new(at(*v, 0.0).x, frame.top() + 3.0), egui::Align2::CENTER_TOP, value_text(*v), c),
+                    _ => label(Pos2::new(frame.right() - 3.0, at(0.0, *v).y), egui::Align2::RIGHT_CENTER, value_text(*v), c),
+                }
+            }
+            for x in ref_x { label(Pos2::new(at(*x, 0.0).x, frame.top() + 3.0), egui::Align2::CENTER_TOP, value_text(*x), cols.danger); }
+            for y in ref_y { label(Pos2::new(frame.right() - 3.0, at(0.0, *y).y), egui::Align2::RIGHT_CENTER, value_text(*y), cols.danger); }
+        }
         if st.spine_style == "box" {
             ui.painter().rect_stroke(frame, 0.0, Stroke::new(1.0, cols.border), egui::StrokeKind::Inside);
         }

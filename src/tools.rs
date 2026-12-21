@@ -10,10 +10,12 @@ use crate::theme::Palette;
 use egui::{Align, Layout, RichText, Ui};
 
 pub enum ToolEvent { None, Close, Output(OutputEntry), Notice(String), /// a new worksheet was appended (show it)
-    NewSheet(String) }
+    NewSheet(String),
+    /// a new worksheet was appended, with a summary for the Session
+    SheetWithOutput(OutputEntry, String) }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ToolKind { Calculator, Random, Pattern, ProbDist, Sort, Stack, Unstack, Transpose, Subset, Recode, Standardize, CreateDOE }
+pub enum ToolKind { Calculator, Random, Pattern, ProbDist, Sort, Stack, Unstack, Transpose, Subset, Recode, Standardize, CreateDOE, GagePlan, AttributePlan }
 impl ToolKind {
     pub fn title(&self) -> &'static str {
         match self {
@@ -21,6 +23,7 @@ impl ToolKind {
             Self::ProbDist => "Probability Distributions", Self::Sort => "Sort Worksheet", Self::Stack => "Stack Columns", Self::Standardize => "Standardize Columns",
             Self::Unstack => "Unstack Columns", Self::Transpose => "Transpose Columns", Self::Subset => "Subset Worksheet", Self::Recode => "Code / Recode Values",
             Self::CreateDOE => "Create 2-Level Factorial Design",
+            Self::GagePlan => "Create Gage R&R Worksheet", Self::AttributePlan => "Create Attribute Agreement Worksheet",
         }
     }
     pub fn description(&self) -> &'static str {
@@ -37,6 +40,8 @@ impl ToolKind {
             Self::Recode => "Map old text or numeric values to new values in a target column.",
             Self::CreateDOE => "Generate a Minitab 2^k full factorial DOE worksheet with replicates and center points.",
             Self::Standardize => "Convert columns to z-scores (subtract mean, divide by standard deviation).",
+            Self::GagePlan => "Create a crossed study. Each operator measures every part in each trial.",
+            Self::AttributePlan => "Create a rating worksheet. Each appraiser assesses every test item in each trial.",
         }
     }
 }
@@ -54,6 +59,8 @@ pub enum Tool {
     Subset { expr: String, name: String, err: Option<String> },
     Recode { col: usize, map: String, target: String, err: Option<String> },
     Doe { factors: Vec<(String, f64, f64)>, reps: usize, center: usize, randomize: bool, err: Option<String> },
+    /// `seed` 0 = automatic (a new random order each time).
+    MsaPlan { attribute: bool, opts: crate::analysis::msa::PlanOpts, seed: u64, err: Option<String> },
 }
 
 const DOE_DEFAULTS: [&str; 7] = ["Temperature", "Pressure", "Speed", "Catalyst", "Time", "FeedRate", "Concentration"];
@@ -73,6 +80,10 @@ impl Tool {
             ToolKind::Subset => Tool::Subset { expr: String::new(), name: format!("{} (Subset)", ws.name), err: None },
             ToolKind::Recode => Tool::Recode { col: 0, map: String::new(), target: "Recoded".into(), err: None },
             ToolKind::CreateDOE => Tool::Doe { factors: DOE_DEFAULTS[..3].iter().map(|n| (n.to_string(), -1.0, 1.0)).collect(), reps: 1, center: 0, randomize: true, err: None },
+            ToolKind::GagePlan | ToolKind::AttributePlan => {
+                let attribute = kind == ToolKind::AttributePlan;
+                Tool::MsaPlan { attribute, opts: crate::analysis::msa::PlanOpts::new(attribute), seed: 0, err: None }
+            }
         }
     }
     pub fn kind(&self) -> ToolKind {
@@ -81,6 +92,7 @@ impl Tool {
             Tool::Prob { .. } => ToolKind::ProbDist, Tool::Sort { .. } => ToolKind::Sort, Tool::Stack { .. } => ToolKind::Stack, Tool::Std { .. } => ToolKind::Standardize,
             Tool::Unstack { .. } => ToolKind::Unstack, Tool::Transpose { .. } => ToolKind::Transpose, Tool::Subset { .. } => ToolKind::Subset,
             Tool::Recode { .. } => ToolKind::Recode, Tool::Doe { .. } => ToolKind::CreateDOE,
+            Tool::MsaPlan { attribute, .. } => if *attribute { ToolKind::AttributePlan } else { ToolKind::GagePlan },
         }
     }
 }
@@ -450,6 +462,51 @@ pub fn show(tool: &mut Tool, ctx: &egui::Context, project: &mut Project, sheet: 
                             }
                             Err(e) => *err = Some(e),
                         }
+                    }
+                }
+                if cancel { ev = ToolEvent::Close; }
+            }
+            Tool::MsaPlan { attribute, opts, seed, err } => {
+                use crate::analysis::msa::{plan, RunOrder};
+                let attr = *attribute;
+                egui::Grid::new("msa_plan").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                    ui.label("Worksheet name"); ui.add(egui::TextEdit::singleline(&mut opts.name).desired_width(280.0).hint_text(if attr { "Attribute Agreement" } else { "Gage R&R" })); ui.end_row();
+                    ui.label(if attr { "Test items" } else { "Parts" }); ui.add(egui::DragValue::new(&mut opts.items).range(2..=10000)); ui.end_row();
+                    ui.label(if attr { "Appraisers" } else { "Operators" }); ui.add(egui::DragValue::new(&mut opts.people).range(if attr { 1 } else { 2 }..=100)); ui.end_row();
+                    ui.label("Trials per person"); ui.add(egui::DragValue::new(&mut opts.trials).range(if attr { 1 } else { 2 }..=100)); ui.end_row();
+                    ui.label("Names"); ui.add(egui::TextEdit::singleline(&mut opts.names).desired_width(280.0).hint_text("Optional, comma-separated · defaults to 1, 2, 3, …")); ui.end_row();
+                    ui.label(if attr { "Item IDs" } else { "Part IDs" }); ui.add(egui::TextEdit::singleline(&mut opts.ids).desired_width(280.0).hint_text("Optional, comma-separated · defaults to 1, 2, 3, …")); ui.end_row();
+                    if attr { ui.label("Known standards"); ui.add(egui::TextEdit::singleline(&mut opts.standards).desired_width(280.0).hint_text("Optional, one per item in ID order, e.g. Pass, Fail, Pass")); ui.end_row(); }
+                    ui.label("Run order");
+                    egui::ComboBox::from_id_salt("msa_order").selected_text(opts.order.label()).width(280.0).show_ui(ui, |ui| {
+                        for o in RunOrder::ALL { ui.selectable_value(&mut opts.order, o, o.label()); }
+                    });
+                    ui.end_row();
+                    ui.label("Random seed");
+                    ui.add_enabled(opts.order != RunOrder::Fixed, egui::DragValue::new(seed).range(0..=2147483647).custom_formatter(|v, _| if v == 0.0 { "Automatic".into() } else { format!("{v}") }));
+                    ui.end_row();
+                });
+                ui.add_enabled(opts.order == RunOrder::Within, egui::Checkbox::new(&mut opts.shuffle_people, "Randomize person sequence within each trial"));
+                ui.checkbox(&mut opts.std_order, "Store standard run order");
+                ui.label(RichText::new(format!("{} runs in a new worksheet", fmt_num((opts.items * opts.people * opts.trials) as f64))).strong());
+                err_box(ui, err, pal);
+                let (run, cancel) = footer(ui, "Create Worksheet  ▸", pal);
+                if run {
+                    opts.seed = if *seed == 0 { None } else { Some(*seed) };
+                    match plan(attr, opts) {
+                        Ok((title, blocks, mut ws)) => {
+                            let taken: Vec<String> = project.sheets.iter().map(|s| s.name.to_lowercase()).collect();
+                            let base = ws.name.clone();
+                            let mut k = 2;
+                            while taken.contains(&ws.name.to_lowercase()) { ws.name = format!("{base} {k}"); k += 1; }
+                            let msg = format!("Created “{}” — {}", ws.name, if attr { "enter ratings in Results" } else { "enter readings in Measurements" });
+                            let entry = OutputEntry { id: next_id, title, subtitle: format!("Worksheet: {}", ws.name), blocks };
+                            hist.push(project);
+                            project.sheets.push(ws);
+                            *err = None;
+                            ev = ToolEvent::SheetWithOutput(entry, msg);
+                        }
+                        Err(e) => *err = Some(e),
                     }
                 }
                 if cancel { ev = ToolEvent::Close; }

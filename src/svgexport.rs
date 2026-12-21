@@ -1,7 +1,7 @@
 //! Export a PlotSpec as a standalone, print-friendly SVG (light theme + the graph's own style),
 //! and the whole session as a self-contained HTML report.
 use crate::data::fmt_num;
-use crate::output::{Block, Item, OutputEntry, PlotSpec};
+use crate::output::{limit_color, value_text, Block, Item, OutputEntry, PlotSpec};
 use crate::plotview::{contrast_text, Colors};
 use crate::theme::LIGHT;
 use std::fmt::Write;
@@ -67,7 +67,15 @@ pub fn to_svg(spec: &PlotSpec) -> String {
     // data bounds
     let (mut x0, mut x1, mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
     let mut ext = |x: f64, y: f64| { if x.is_finite() { x0 = x0.min(x); x1 = x1.max(x); } if y.is_finite() { y0 = y0.min(y); y1 = y1.max(y); } };
-    for it in &spec.items {
+    let items = spec.drawn_items();
+    let strokes = spec.limit_strokes();
+    let limits_x = spec.limit_axis() == "X";
+    let ref_x: &[f64] = if spec.x_ticks.is_empty() { &spec.ref_x } else { &[] };
+    let ref_y: &[f64] = if spec.y_ticks.is_empty() { &spec.ref_y } else { &[] };
+    for x in ref_x { ext(*x, f64::NAN); }
+    for y in ref_y { ext(f64::NAN, *y); }
+    for (center, _, v, _) in &strokes { if limits_x && center.is_none() { ext(*v, f64::NAN); } else { ext(f64::NAN, *v); } }
+    for it in &items {
         match it {
             Item::Line { pts, .. } | Item::Points { pts, .. } => for p in pts { ext(p[0], p[1]); },
             Item::Bars { bars, .. } => for (x, hgt, bw) in bars { ext(x - bw / 2.0, 0.0); ext(x + bw / 2.0, *hgt); },
@@ -120,7 +128,7 @@ pub fn to_svg(spec: &PlotSpec) -> String {
     let cid = CLIP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     s.push_str(&format!(r##"<clipPath id="c{cid}"><rect x="{ml}" y="{mt}" width="{pw}" height="{ph}"/></clipPath><g clip-path="url(#c{cid})">"##));
     let mut legend: Vec<(String, String, bool)> = vec![];
-    for it in &spec.items {
+    for it in &items {
         match it {
             Item::Band { name, xs, lo, hi, tone } => {
                 let col = hex(cols.tone(*tone));
@@ -191,8 +199,49 @@ pub fn to_svg(spec: &PlotSpec) -> String {
             }
         }
     }
+    // reference lines and limits, each with its value on a plot-coloured backing
+    let lw_ref = 1.25 * lw;
+    let tag = |s: &mut String, x: f64, y: f64, anchor: &str, text: &str, col: &str| {
+        let wbox = 0.62 * fs_tick * text.chars().count() as f64 + 4.0;
+        let bx = match anchor { "end" => x - wbox + 2.0, "middle" => x - wbox / 2.0, _ => x - 2.0 };
+        let _ = write!(s, r##"<rect x="{bx:.1}" y="{:.1}" width="{wbox:.1}" height="{:.1}" fill="{plot_bg}" fill-opacity="0.85"/><text x="{x:.1}" y="{:.1}" font-size="{fs_tick:.1}" text-anchor="{anchor}" fill="{col}">{}</text>"##,
+            y - fs_tick * 0.8, fs_tick * 1.1, y + fs_tick * 0.05, esc(text));
+    };
+    for (center, bw, v, name) in &strokes {
+        let col = hex(limit_color(name, LIGHT.dark));
+        let d = r#" stroke-dasharray="7 5""#;
+        match (center, bw) {
+            (Some(x), Some(bw)) => {
+                let (xa, xb, y) = (sx(x - bw / 2.0), sx(x + bw / 2.0), sy(*v));
+                let _ = write!(s, r##"<line x1="{xa:.1}" x2="{xb:.1}" y1="{y:.1}" y2="{y:.1}" stroke="{col}" stroke-width="{lw_ref:.2}"{d}/>"##);
+                tag(&mut s, xb + 3.0, y + 4.0, "start", &value_text(*v), &col);
+            }
+            _ if limits_x => {
+                let x = sx(*v);
+                let _ = write!(s, r##"<line y1="{mt}" y2="{}" x1="{x:.1}" x2="{x:.1}" stroke="{col}" stroke-width="{lw_ref:.2}"{d}/>"##, mt + ph);
+                tag(&mut s, x, mt + 4.0 + fs_tick, "middle", &value_text(*v), &col);
+            }
+            _ => {
+                let y = sy(*v);
+                let _ = write!(s, r##"<line x1="{ml}" x2="{}" y1="{y:.1}" y2="{y:.1}" stroke="{col}" stroke-width="{lw_ref:.2}"{d}/>"##, ml + pw);
+                tag(&mut s, ml + pw - 3.0, y + 4.0, "end", &value_text(*v), &col);
+            }
+        }
+        legend.push((name.to_string(), col, true));
+    }
+    let danger = hex(cols.danger);
+    for x in ref_x {
+        let px = sx(*x);
+        let _ = write!(s, r##"<line y1="{mt}" y2="{}" x1="{px:.1}" x2="{px:.1}" stroke="{danger}" stroke-width="{lw_ref:.2}" stroke-dasharray="7 5"/>"##, mt + ph);
+        tag(&mut s, px, mt + 4.0 + fs_tick, "middle", &value_text(*x), &danger);
+    }
+    for y in ref_y {
+        let py = sy(*y);
+        let _ = write!(s, r##"<line x1="{ml}" x2="{}" y1="{py:.1}" y2="{py:.1}" stroke="{danger}" stroke-width="{lw_ref:.2}" stroke-dasharray="7 5"/>"##, ml + pw);
+        tag(&mut s, ml + pw - 3.0, py + 4.0, "end", &value_text(*y), &danger);
+    }
     s.push_str("</g>");
-    let show_legend = (spec.legend || st.legend_pos != "best") && st.legend_pos != "none";
+    let show_legend = (!strokes.is_empty() || spec.legend || st.legend_pos != "best") && st.legend_pos != "none";
     if show_legend {
         let mut seen = std::collections::HashSet::new();
         let entries: Vec<&(String, String, bool)> = legend.iter().filter(|l| seen.insert(l.0.clone())).collect();

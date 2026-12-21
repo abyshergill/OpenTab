@@ -32,11 +32,14 @@ fn remove(p: &mut Params, w: char, idx: usize) {
 
 impl AnalysisDialog {
     pub fn new(kind: Kind, saved: Option<Params>, ws: &Worksheet) -> Self {
+        let fresh = saved.is_none();
         let mut p = saved.unwrap_or_else(|| Params::new(kind));
+        if fresh { prefill_msa(kind, &mut p, ws); }
         let n = ws.cols.len();
         p.a.retain(|&i| i < n); p.b.retain(|&i| i < n);
         if p.c.map_or(false, |i| i >= n) { p.c = None; }
         if p.d.map_or(false, |i| i >= n) { p.d = None; }
+        if p.trial_col.map_or(false, |i| i >= n) { p.trial_col = None; }
         p.variant = p.variant.min(kind.variants().len().saturating_sub(1));
         AnalysisDialog { kind, p, active: 0, error: None, gallery: !kind.variants().is_empty() }
     }
@@ -155,6 +158,8 @@ impl AnalysisDialog {
                 ui.separator();
                 egui::CollapsingHeader::new(RichText::new("Options").strong()).default_open(true).show(ui, |ui| {
                     options(ui, kind, &mut self.p, pal);
+                    if kind == Kind::AttributeAgreement { attribute_options(ui, ws, &mut self.p, pal); }
+                    if !kind.variants().is_empty() { reference_options(ui, kind, ws, &mut self.p); }
                 });
                 if let Some(e) = &self.error {
                     ui.add_space(4.0);
@@ -165,7 +170,11 @@ impl AnalysisDialog {
                 ui.add_space(8.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let run_label = if kind.variants().is_empty() { "Run analysis  ▸" } else { "Create graph  ▸" };
-                    if ui.add(egui::Button::new(RichText::new(run_label).strong().color(egui::Color32::WHITE)).fill(pal.accent).min_size(egui::vec2(140.0, 32.0))).clicked() { result = DialogResult::Run; }
+                    if ui.add(egui::Button::new(RichText::new(run_label).strong().color(egui::Color32::WHITE)).fill(pal.accent).min_size(egui::vec2(140.0, 32.0))).clicked() {
+                        if kind == Kind::AttributeAgreement && msa::good_choices(ws, &self.p).len() == 2 && self.p.good_value.is_empty() {
+                            self.error = Some("Select the value of good or acceptable items before running the analysis.".into());
+                        } else { result = DialogResult::Run; }
+                    }
                     if ui.button("Cancel").clicked() { result = DialogResult::Cancel; }
                     if !kind.variants().is_empty() && ui.button("◂  Graph type").clicked() { self.gallery = true; }
                 });
@@ -282,7 +291,9 @@ fn options(ui: &mut Ui, kind: Kind, p: &mut Params, pal: &Palette) {
         Tally | Covariance | KruskalWallis | RunChart | CChart | Pareto => {
             ui.label(RichText::new("No additional options.").color(pal.muted));
         }
-        TimeSeriesPlot | LinePlot | Boxplot | IndividualValue | MatrixPlot | PieChart => {
+        Boxplot => { ui.checkbox(&mut p.show_mean, "Show mean"); }
+        AttributeAgreement => { conf(ui, p, "Confidence level"); }
+        TimeSeriesPlot | LinePlot | IndividualValue | MatrixPlot | PieChart => {
             ui.label(RichText::new("Tip: after creating a graph, double-click it in the Session to customize colors & fonts.").color(pal.muted));
         }
         IMR => { ui.checkbox(&mut p.flag2, "Perform all 8 Minitab / Nelson special-cause tests (uncheck for Rule 1 ±3σ only)"); }
@@ -451,4 +462,102 @@ fn options(ui: &mut Ui, kind: Kind, p: &mut Params, pal: &Palette) {
             alt(ui, p); conf(ui, p, "Confidence level (1 − α)");
         }
     }
+}
+
+/// Measurement studies start from the columns a study worksheet creates, when they are present.
+fn prefill_msa(kind: Kind, p: &mut Params, ws: &Worksheet) {
+    let attr = match kind { Kind::AttributeAgreement => true, Kind::GageRR => false, _ => return };
+    let names = if attr { ["Results", "Test Items", "Appraisers"] } else { ["Measurements", "Parts", "Operators"] };
+    let [result, items, people] = names.map(|n| ws.find(n));
+    p.c = items; p.d = people;
+    if let Some(r) = result { if attr || ws.cols[r].is_numeric() { p.a = vec![r]; } }
+    if attr {
+        if let Some(s) = ws.find("Standards") { if ws.cols[s].used_len() > 0 { p.b = vec![s]; } }
+        p.trial_col = ws.find("Trials");
+    }
+}
+
+fn attribute_options(ui: &mut Ui, ws: &Worksheet, p: &mut Params, pal: &Palette) {
+    ui.horizontal(|ui| {
+        ui.label("Trial IDs:");
+        let name = |c: Option<usize>| c.and_then(|i| ws.cols.get(i)).map(|c| c.name.clone()).unwrap_or_else(|| "Infer from row order".into());
+        egui::ComboBox::from_id_salt("msa_trial").selected_text(name(p.trial_col)).width(240.0).show_ui(ui, |ui| {
+            ui.selectable_value(&mut p.trial_col, None, "Infer from row order");
+            for (i, c) in ws.cols.iter().enumerate() { ui.selectable_value(&mut p.trial_col, Some(i), &c.name); }
+        }).response.on_hover_text("Use the recorded trial IDs. Unequal trials and additional retests are supported.");
+    });
+    let choices = msa::good_choices(ws, p);
+    if !choices.contains(&p.good_value) { p.good_value.clear(); }
+    ui.horizontal(|ui| {
+        ui.label("Value of good or acceptable items:");
+        ui.add_enabled_ui(choices.len() == 2, |ui| {
+            let shown = if choices.len() != 2 { "Not applicable".to_string() } else if p.good_value.is_empty() { "Select the acceptable value…".to_string() } else { p.good_value.clone() };
+            egui::ComboBox::from_id_salt("msa_good").selected_text(shown).width(220.0).show_ui(ui, |ui| {
+                for c in &choices { ui.selectable_value(&mut p.good_value, c.clone(), c); }
+            });
+        });
+    });
+    let hint = if choices.len() == 2 { "This selection determines which errors are false accepts and false rejects." }
+        else if choices.is_empty() { "Select appraisal results and known standards to calculate acceptance errors." }
+        else { "Acceptance errors require two categories. General agreement remains available." };
+    ui.label(RichText::new(hint).small().color(pal.muted));
+    if choices.len() != 2 { p.good_value.clear(); }
+}
+
+/// Picker for where a limit comes from: typed values or a numeric column. With groups, a column can be matched to
+/// the group rows or read as a list in display order. `id` keeps several pickers apart.
+pub fn limit_source(ui: &mut Ui, id: &str, ws: &Worksheet, grouped: bool, col: &mut Option<usize>, ordered: &mut bool) -> bool {
+    let label = |c: usize, by_order: bool| {
+        let base = format!("C{} · {}", c + 1, ws.col_label(c));
+        if !grouped { base } else if by_order { format!("{base} · display order") } else { format!("{base} · group rows") }
+    };
+    let shown = match *col {
+        None => "Manual".to_string(),
+        Some(c) if c < ws.cols.len() && ws.cols[c].is_numeric() => label(c, grouped && *ordered),
+        Some(_) => "Column unavailable".to_string(),
+    };
+    let mut changed = false;
+    egui::ComboBox::from_id_salt(id).selected_text(shown).width(190.0).show_ui(ui, |ui| {
+        if ui.selectable_label(col.is_none(), "Manual").clicked() { *col = None; *ordered = false; changed = true; }
+        for (i, c) in ws.cols.iter().enumerate() {
+            if !c.is_numeric() { continue; }
+            for by_order in if grouped { vec![false, true] } else { vec![false] } {
+                let on = *col == Some(i) && (!grouped || *ordered == by_order);
+                if ui.selectable_label(on, label(i, by_order)).clicked() { *col = Some(i); *ordered = by_order; changed = true; }
+            }
+        }
+    }).response.on_hover_text("Manual: type a value or list. Group rows: match limits to worksheet groups. Display order: one shared value or one per displayed group, left to right.");
+    changed
+}
+
+/// Lower / upper limits and reference lines, offered for every graph with a gallery.
+fn reference_options(ui: &mut Ui, kind: Kind, ws: &Worksheet, p: &mut Params) {
+    use Kind::*;
+    let grouped = matches!(kind, BarChart | Boxplot | IntervalPlot | IndividualValue);
+    let by_rows = kind == BarChart || (grouped && kind.has_groups(p.variant));
+    let axis = if kind == Histogram { "X" } else { "Y" };
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        for lower in [true, false] {
+            let (label, example) = if lower { ("Lower limit", "30, 35, 32, 38") } else { ("Upper limit", "75, 85, 68, 92") };
+            ui.label(format!("{label} ({axis}):"));
+            let (text, col, ordered) = if lower { (&mut p.lower_limit, &mut p.lower_limit_col, &mut p.lower_limit_ordered) } else { (&mut p.upper_limit, &mut p.upper_limit_col, &mut p.upper_limit_ordered) };
+            limit_source(ui, if lower { "lim_lo_src" } else { "lim_hi_src" }, ws, by_rows, col, ordered);
+            if col.is_none() {
+                ui.add(egui::TextEdit::singleline(text).desired_width(130.0).hint_text(if grouped { example } else { "Optional" }))
+                    .on_hover_text(if grouped { "One value for all groups or one per group from left to right. Use * to skip." } else { "Optional limit in displayed axis units" });
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Reference lines:");
+        if !grouped {
+            ui.label("X (vertical)");
+            ui.add(egui::TextEdit::singleline(&mut p.ref_x).desired_width(130.0).hint_text("e.g. 9.5, 10, 10.5"))
+                .on_hover_text("Use displayed axis units. Separate values with spaces or commas. Applies to all generated panels.");
+        }
+        ui.label("Y (horizontal)");
+        ui.add(egui::TextEdit::singleline(&mut p.ref_y).desired_width(130.0).hint_text("e.g. 9.5, 10, 10.5"))
+            .on_hover_text("Use displayed axis units. Separate values with spaces or commas. Applies to all generated panels.");
+    });
 }

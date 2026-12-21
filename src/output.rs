@@ -55,7 +55,56 @@ pub struct PlotSpec {
     /// Adds Minitab's secondary 0–100 % axis on the right of a Pareto chart (value = grand total).
     pub pareto_total: Option<f64>,
     pub style: GraphStyle,
+    /// User reference lines in displayed axis units (vertical at X, horizontal at Y). Independent of fitted lines,
+    /// control limits and style resets.
+    pub ref_x: Vec<f64>,
+    pub ref_y: Vec<f64>,
+    /// Lower / upper limits: one value, or one per category / cell from left to right (`*` skips one).
+    pub lower_limit: String,
+    pub upper_limit: String,
+    /// Limits are vertical lines on the X axis (histograms) instead of horizontal ones.
+    pub limits_on_x: bool,
+    /// Side-by-side cells of a category plot: (center, width, category index).
+    pub limit_cells: Vec<(f64, f64, usize)>,
+    /// Box plot means, kept so the editor can show or hide them without changing the box statistics.
+    pub box_mean: Vec<[f64; 2]>,
+    pub show_mean: bool,
+    /// Where the graph came from, so the editor can read limits from a worksheet column again.
+    pub limit_sheet: String,
+    pub limit_groups: Vec<usize>,
 }
+
+/// One displayed limit pair: (cell center, cell width, lower, upper). No center = spans the whole axis.
+pub type LimitRow = (Option<f64>, Option<f64>, Option<f64>, Option<f64>);
+
+fn split_values(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| c == ',' || c == ';' || c.is_whitespace()).filter(|t| !t.is_empty())
+}
+
+/// Parse a list in displayed axis units, keeping order and dropping duplicates.
+pub fn reference_values(text: &str, axis: &str) -> Result<Vec<f64>, String> {
+    let mut out: Vec<f64> = vec![];
+    for t in split_values(text) {
+        match t.parse::<f64>() {
+            Ok(v) if v.is_finite() && v.abs() <= 1e100 => { if !out.contains(&v) { out.push(v); } }
+            _ => return Err(format!("{axis} reference lines: enter finite numbers (±1e100 max) separated by spaces or commas.")),
+        }
+    }
+    Ok(out)
+}
+
+/// Colour of a limit line by its legend name, readable on the app's dark or light theme.
+pub fn limit_color(name: &str, dark: bool) -> egui::Color32 {
+    let hex = match name {
+        "Upper Limit" => if dark { "#ef4444" } else { "#d82930" },
+        "Lower Limit" => if dark { "#42ce84" } else { "#168344" },
+        _ => if dark { "#c4a7ff" } else { "#7243ad" },
+    };
+    parse_hex(hex).unwrap_or(egui::Color32::RED)
+}
+
+/// Shortest text for a value on a line label ("10" rather than "10.0").
+pub fn value_text(v: f64) -> String { format!("{v}") }
 
 /// Named colour schemes for the graph editor: (key, label, colours). An empty list means “follow the theme”.
 pub const COLOR_PRESETS: &[(&str, &str, &[&str])] = &[
@@ -144,7 +193,83 @@ pub fn to_hex(c: egui::Color32) -> String { format!("#{:02x}{:02x}{:02x}", c.r()
 
 impl PlotSpec {
     pub fn new(title: &str, x: &str, y: &str) -> Self {
-        PlotSpec { title: title.into(), x_label: x.into(), y_label: y.into(), items: vec![], x_ticks: vec![], y_ticks: vec![], legend: false, height: 340.0, pie: None, pareto_total: None, style: GraphStyle::default() }
+        PlotSpec { title: title.into(), x_label: x.into(), y_label: y.into(), items: vec![], x_ticks: vec![], y_ticks: vec![], legend: false, height: 340.0, pie: None, pareto_total: None, style: GraphStyle::default(),
+            ref_x: vec![], ref_y: vec![], lower_limit: String::new(), upper_limit: String::new(), limits_on_x: false, limit_cells: vec![],
+            box_mean: vec![], show_mean: false, limit_sheet: String::new(), limit_groups: vec![] }
+    }
+    /// Items as drawn: the statistical items plus the optional box-plot means.
+    pub fn drawn_items(&self) -> Vec<Item> {
+        let mut v = self.items.clone();
+        if self.show_mean && !self.box_mean.is_empty() {
+            v.push(Item::Points { name: "Mean".into(), pts: self.box_mean.clone(), tone: Tone::Warn, radius: 5.0 });
+        }
+        v
+    }
+    /// Reference lines / limits make sense unless this is a pie or both axes are categorical.
+    pub fn supports_references(&self) -> bool { self.pie.is_none() && !(!self.x_ticks.is_empty() && !self.y_ticks.is_empty()) }
+    /// Axis the limits are measured on: "X" (vertical lines) or "Y" (horizontal lines).
+    pub fn limit_axis(&self) -> &'static str {
+        if self.limits_on_x || !self.y_ticks.is_empty() || (self.x_ticks.is_empty() && self.items.iter().any(|i| matches!(i, Item::Bars { .. }))) { "X" } else { "Y" }
+    }
+    /// One limit pair per displayed category, or per visible cell from left to right.
+    pub fn limit_segments(&self) -> Result<Vec<LimitRow>, String> {
+        if self.pie.is_some() || (self.lower_limit.trim().is_empty() && self.upper_limit.trim().is_empty()) { return Ok(vec![]); }
+        let ticks: &[(f64, String)] = if self.limit_axis() == "Y" { &self.x_ticks } else { &[] };
+        let mut cells: Vec<(Option<f64>, Option<f64>, usize)> = if self.limit_cells.is_empty() {
+            ticks.iter().enumerate().map(|(i, (x, _))| (Some(*x), Some(0.55), i)).collect()
+        } else {
+            self.limit_cells.iter().map(|(x, w, i)| (Some(*x), Some(*w), *i)).collect()
+        };
+        if cells.is_empty() { cells.push((None, None, 0)); }
+        let expand = |text: &str, name: &str| -> Result<Vec<Option<f64>>, String> {
+            if text.trim().is_empty() { return Ok(vec![None; cells.len()]); }
+            let mut vals = vec![];
+            for t in split_values(text) { vals.push(if t == "*" { None } else { Some(reference_values(t, name)?[0]) }); }
+            if vals.len() == 1 { return Ok(vec![vals[0]; cells.len()]); }
+            if vals.len() == ticks.len() { return Ok(cells.iter().map(|c| vals[c.2]).collect()); }
+            if vals.len() == cells.len() { return Ok(vals); }
+            let mut counts: Vec<usize> = vec![1, cells.len(), ticks.len()];
+            counts.retain(|c| *c != 0); counts.sort(); counts.dedup();
+            Err(format!("{name}: enter {} values in display order. Use * to skip.", counts.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(" or ")))
+        };
+        let lower = expand(&self.lower_limit, "Lower limit")?;
+        let upper = expand(&self.upper_limit, "Upper limit")?;
+        let mut out = vec![];
+        for (((x, w, i), lo), hi) in cells.iter().zip(lower).zip(upper) {
+            if let (Some(l), Some(h)) = (lo, hi) {
+                if l > h {
+                    let at = ticks.get(*i).map(|t| format!(" for {}", t.1)).unwrap_or_default();
+                    return Err(format!("Lower limit cannot exceed upper limit{at}."));
+                }
+            }
+            out.push((*x, *w, lo, hi));
+        }
+        Ok(out)
+    }
+    /// Lines to draw: (center, width, value, legend name). A bound shared by every cell becomes one full line;
+    /// coincident lower and upper limits are drawn once.
+    pub fn limit_strokes(&self) -> Vec<(Option<f64>, Option<f64>, f64, &'static str)> {
+        let rows = self.limit_segments().unwrap_or_default();
+        let mut out = vec![];
+        if rows.is_empty() { return out; }
+        let common_lo = rows.iter().all(|r| r.2 == rows[0].2);
+        let common_hi = rows.iter().all(|r| r.3 == rows[0].3);
+        let (lo, hi) = (rows[0].2, rows[0].3);
+        if common_lo && common_hi && lo == hi {
+            if let Some(v) = lo { out.push((None, None, v, "Upper / Lower Limit")); }
+            return out;
+        }
+        if common_hi { if let Some(v) = hi { out.push((None, None, v, "Upper Limit")); } }
+        if common_lo { if let Some(v) = lo { out.push((None, None, v, "Lower Limit")); } }
+        for (x, w, lo, hi) in rows {
+            if lo == hi {
+                if let Some(v) = lo { if !(common_lo || common_hi) { out.push((x, w, v, "Upper / Lower Limit")); } }
+                continue;
+            }
+            if !common_hi { if let Some(v) = hi { out.push((x, w, v, "Upper Limit")); } }
+            if !common_lo { if let Some(v) = lo { out.push((x, w, v, "Lower Limit")); } }
+        }
+        out
     }
     pub fn with(mut self, i: Item) -> Self { self.items.push(i); self }
     pub fn legend(mut self) -> Self { self.legend = true; self }
