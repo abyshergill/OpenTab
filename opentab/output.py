@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import copy
+import math
+import re
 from dataclasses import dataclass, field
 
 # --- semantic colour slots, resolved by the theme + GraphStyle at draw time ------------------
@@ -237,6 +239,19 @@ class Band:
     tone: object
 
 
+def reference_values(text: str, axis: str) -> tuple[float, ...]:
+    """Parse a list in displayed axis units, preserving order and removing duplicates."""
+    if not text.strip():
+        return ()
+    try:
+        values = tuple(dict.fromkeys(float(t) for t in re.split(r"[,;\s]+", text.strip())))
+        if not all(math.isfinite(v) and abs(v) <= 1e100 for v in values):
+            raise ValueError
+        return values
+    except ValueError:
+        raise ValueError(f"{axis} reference lines: enter finite numbers (±1e100 max) separated by spaces or commas.") from None
+
+
 @dataclass
 class PlotSpec:
     title: str
@@ -250,6 +265,84 @@ class PlotSpec:
     pie: list | None = None  # [(label, value)]
     pareto_total: float | None = None  # adds Minitab 0..100% secondary right axis
     style: GraphStyle = field(default_factory=GraphStyle)
+
+    # User annotations are independent of fitted lines, control limits and style resets.
+    ref_x: tuple[float, ...] = ()
+    ref_y: tuple[float, ...] = ()
+
+    # A category may contain multiple side-by-side measurements.
+    limits_on_x: bool = False
+    limit_cells: list = field(default_factory=list)  # (center, width, category index)
+    lower_limit: str = ""
+    upper_limit: str = ""
+    # Keep the mean available for editing without changing the box statistics.
+    box_mean: Points | None = None
+    show_mean: bool = False
+
+    @property
+    def limit_axis(self):
+        if self.limits_on_x or self.y_ticks or (not self.x_ticks and any(isinstance(i, Bars) for i in self.items)):
+            return "X"
+        return "Y"
+
+    def limit_segments(self):
+        """One pair per displayed category, or per visible cell from left to right."""
+        if self.pie is not None or not (self.lower_limit.strip() or self.upper_limit.strip()):
+            return []
+        ticks = self.x_ticks if self.limit_axis == "Y" else []
+        cells = self.limit_cells or [(x, .55, i) for i, (x, _) in enumerate(ticks)]
+        if not cells:
+            cells = [(None, None, 0)]
+
+        def expand(text, name):
+            if not text.strip():
+                return [None] * len(cells)
+            tokens = re.split(r"[,;\s]+", text.strip())
+            vals = [None if t == "*" else reference_values(t, name)[0] for t in tokens]
+            if len(vals) == 1:
+                return vals * len(cells)
+            if len(vals) == len(ticks):
+                return [vals[i] for _, _, i in cells]
+            if len(vals) == len(cells):
+                return vals
+            counts = sorted({1, len(cells), len(ticks)} - {0})
+            raise ValueError(f"{name}: enter {' or '.join(map(str, counts))} values in display order. Use * to skip.")
+
+        lower = expand(self.lower_limit, "Lower limit")
+        upper = expand(self.upper_limit, "Upper limit")
+        result = []
+        for (x, width, i), lo, hi in zip(cells, lower, upper):
+            if lo is not None and hi is not None and lo > hi:
+                where = f" for {ticks[i][1]}" if ticks else ""
+                raise ValueError(f"Lower limit cannot exceed upper limit{where}.")
+            result.append((x, width, lo, hi))
+        return result
+
+    def limit_strokes(self):
+        """Merge each uniform bound independently; never overdraw coincident limits."""
+        rows = self.limit_segments()
+        if not rows:
+            return
+        common_lo = len({r[2] for r in rows}) == 1
+        common_hi = len({r[3] for r in rows}) == 1
+        _, _, lo, hi = rows[0]
+        if common_lo and common_hi and lo == hi:
+            if lo is not None:
+                yield None, None, lo, 'Upper / Lower Limit'
+            return
+        if common_hi and hi is not None:
+            yield None, None, hi, 'Upper Limit'
+        if common_lo and lo is not None:
+            yield None, None, lo, 'Lower Limit'
+        for x, width, lo, hi in rows:
+            if lo == hi:
+                if lo is not None and not (common_lo or common_hi):
+                    yield x, width, lo, 'Upper / Lower Limit'
+                continue
+            if not common_hi and hi is not None:
+                yield x, width, hi, 'Upper Limit'
+            if not common_lo and lo is not None:
+                yield x, width, lo, 'Lower Limit'
 
     def with_(self, item) -> "PlotSpec":
         self.items.append(item)

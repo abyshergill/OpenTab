@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import math
+import weakref
 
 from .. import stats as S
-from ..output import (DANGER, MUTED, WARN, Bars, Boxes, Line, PlotSpec, Points, StackBars, series)
+from ..output import (DANGER, MUTED, WARN, Bars, Boxes, Line, PlotSpec, Points, StackBars, reference_values, series)
 from .common import (AnalysisError, K, f4, first, fmt_num, has_groups, level_sort, names, need)
 
 
@@ -74,8 +75,9 @@ def box_plot(title, xlabel, ylabel, groups, show_mean) -> PlotSpec:
         outs.extend([x, y] for y in o)
     if outs:
         p.items.append(Points("Outliers", outs, DANGER, 3.0))
-    if show_mean:
-        p.items.append(Points("Mean", means, WARN, 5.0))
+    if means:
+        p.box_mean = Points("Mean", means, WARN, 5.0)
+        p.show_mean = show_mean
     return p
 
 
@@ -86,6 +88,8 @@ def normal_prob_plot(title, xlabel, data) -> PlotSpec:
     pts = [[x, S.norm_ppf(q)] for x, q in zip(s, pp)]
     m, sdv = S.mean(s), S.sd(s)
     lo, hi = s[0], s[-1]
+    if lo == hi or not (sdv > 0):
+        return PlotSpec(title, xlabel, "Normal score (z)", [Points("Data", pts, series(0), 3.5)])
     line = [[lo, (lo - m) / sdv], [hi, (hi - m) / sdv]]
     return PlotSpec(title, xlabel, "Normal score (z)", [Line("Fit", line, DANGER, False, 2.0), Points("Data", pts, series(0), 3.5)])
 
@@ -113,7 +117,7 @@ def join_names(ws, cols):
 def _cells(ws, ys, gcols):
     m = len(ys)
     cells, ticks = [], []
-    w = 0.55 / m
+    w = 0.55 / m if gcols else 0.55
     if not gcols:
         for j, c in enumerate(ys):
             d = ws.nums(c)
@@ -196,6 +200,7 @@ def _prob_series(dist, nm, data):
         return nm, "−ln(1−F)", pts, [[0.0, 0.0], [s[-1], s[-1] / m]]
     m, sdv = S.mean(s), S.sd(s)
     pts = [[x, S.norm_ppf(q)] for x, q in zip(s, pp)]
+    need(s[0] != s[-1] and sdv > 0, f"“{nm}” needs variation to fit a {dist} probability plot.")
     return (f"ln({nm})" if dist == "Lognormal" else nm), "Normal score (z)", pts, [[s[0], (s[0] - m) / sdv], [s[-1], (s[-1] - m) / sdv]]
 
 
@@ -207,6 +212,43 @@ def _ser_name(seen, name):
 
 
 # ------------------------------------------------------------------------------------------- run
+def column_limit(ws, plot, index, ordered=False):
+    """Resolve numbers once so subsequent worksheet edits cannot change a saved graph."""
+    if not 0 <= index < len(ws.cols) or not ws.cols[index].numeric:
+        raise ValueError('Select a valid numeric limit column.')
+    name = ws.col_label(index) or f'C{index + 1}'
+    values = ws.num_opt(index)
+    used = [v for v in values if v is not None]
+    if not used or any(not math.isfinite(v) for v in used):
+        raise ValueError(f'{name}: select a column with finite numeric limits.')
+    groups = getattr(plot, '_limit_groups', ())
+    if groups and not ordered:
+        if any(not 0 <= c < len(ws.cols) for c in groups):
+            raise ValueError('Grouping column unavailable. Recreate the graph.')
+        labels = group_labels(ws, groups)
+        by_group = {}
+        for label, value in zip(labels, values):
+            if label is not None and value is not None:
+                by_group.setdefault(label, set()).add(value)
+        result = []
+        for _, label in plot.x_ticks:
+            found = by_group.get(label, set())
+            if len(found) != 1:
+                reason = 'conflicting' if found else 'missing'
+                raise ValueError(f'{name}: {reason} limits for group {label}. Use one value per group or select display order.')
+            result.append(str(next(iter(found))))
+        return ', '.join(result)
+    if len(set(used)) == 1:
+        return str(used[0])
+    if not plot.x_ticks:
+        raise ValueError(f'{name}: this graph requires one common value per limit.')
+    while values and values[-1] is None:
+        values.pop()
+    if None in values:
+        raise ValueError(f'{name}: supply a compact list without blanks in display order.')
+    return ', '.join(map(str, values))
+
+
 def run(kind, ws, p):
     out = []
     v = p.variant
@@ -266,6 +308,8 @@ def run(kind, ws, p):
         yl = ws.col_label(ys[0]) if len(ys) == 1 else "Data"
         sp = PlotSpec(title, join_names(ws, gcols), yl)
         sp.x_ticks = ticks
+        tick_index = {int(pos): i for i, (pos, _) in enumerate(ticks)}
+        sp.limit_cells = [(x, w if gcols else .55, tick_index[round(x)]) for x, *_ in cells]
         sp.legend = legend
         seen, outs, means, ser_means = [], [], [], {}
         for x, ser, name, data in cells:
@@ -297,7 +341,11 @@ def run(kind, ws, p):
         else:
             if outs:
                 sp.items.append(Points("Outliers", outs, DANGER, 3.0))
-            sp.items.append(Points("Mean", means, WARN, 5.0 if kind == K.Boxplot else 6.0))
+            if kind == K.Boxplot:
+                sp.box_mean = Points("Mean", means, WARN, 5.0)
+                sp.show_mean = p.show_mean
+            else:
+                sp.items.append(Points("Mean", means, WARN, 6.0))
             sp.legend = True
         out.append(sp)
 
@@ -435,7 +483,7 @@ def run(kind, ws, p):
             out.append(PlotSpec(f"{dist} Probability Plot of {nm}", xl, yl,
                                 [Line("Fit", ln, DANGER, False, 2.0), Points("Data", pts, series(0), 3.5)]))
         else:
-            sp = PlotSpec(f"{dist} Probability Plot of {join_names(ws, cols)}", "Data", "")
+            sp = PlotSpec(f"{dist} Probability Plot of {join_names(ws, cols)}", "ln(Data)" if dist == "Lognormal" else "Data", "")
             for i, c in enumerate(cols):
                 nm = ws.col_label(c)
                 _, yl, pts, ln = _prob_series(dist, nm, ws.nums(c))
@@ -517,4 +565,29 @@ def run(kind, ws, p):
         out.append(sp)
     else:
         raise AnalysisError("Not a graph")
+    if kind != K.PieChart:
+        try:
+            xs = reference_values(p.ref_x, "X")
+            ys = reference_values(p.ref_y, "Y")
+        except ValueError as exc:
+            raise AnalysisError(str(exc)) from exc
+        for plot in out:
+            if isinstance(plot, PlotSpec):
+                if not plot.x_ticks:
+                    plot.ref_x = xs
+                if not plot.y_ticks:
+                    plot.ref_y = ys
+                plot.limits_on_x = kind == K.Histogram
+                plot._limit_sheet = weakref.ref(ws)
+                plot._limit_groups = (tuple(gcols) if kind in (K.Boxplot, K.IndividualValue, K.IntervalPlot)
+                                      else (p.a[0],) if kind == K.BarChart else ())
+                try:
+                    for key in ('lower_limit', 'upper_limit'):
+                        col = getattr(p, key + '_col')
+                        value = (getattr(p, key) if col is None else
+                                 column_limit(ws, plot, col, getattr(p, key + '_ordered')))
+                        setattr(plot, key, value)
+                    plot.limit_segments()
+                except ValueError as exc:
+                    raise AnalysisError(str(exc)) from exc
     return out

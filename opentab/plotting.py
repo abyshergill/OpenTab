@@ -244,7 +244,10 @@ def render(spec: O.PlotSpec, fig: Figure, pal: Palette) -> None:
         if isinstance(it, O.Band):
             ax.fill_between(it.xs, it.lo, it.hi, color=tone(it.tone), alpha=0.18, linewidth=0, label=lab(it.name))
 
-    for it in spec.items:
+    items = spec.items
+    if spec.show_mean and spec.box_mean is not None:
+        items = [*items, spec.box_mean]
+    for it in items:
         if isinstance(it, O.Bars):
             c = tone(it.tone)
             ax.bar(
@@ -311,6 +314,47 @@ def render(spec: O.PlotSpec, fig: Figure, pal: Palette) -> None:
                     ha="center", color=tone(it.tone), fontsize=max(st.tick_size - 0.5, 7.0), fontfamily=fonts,
                 )
 
+    # Draw separately from statistical items so editing cannot remove built-in limits.
+    line_kw = dict(color=tone(O.DANGER), linestyle="--", linewidth=1.25 * lw_scale,
+                   zorder=3.5, label="_nolegend_")
+    label_kw = dict(color=tone(O.DANGER), fontsize=st.tick_size, fontfamily=fonts,
+                    textcoords="offset points", zorder=4,
+                    bbox=dict(facecolor=cols["plot_bg"], edgecolor="none", alpha=.85, pad=.6))
+    limit_values = []
+    for center, width, value, name in spec.limit_strokes():
+        if name == 'Upper Limit':
+            color = '#ef4444' if pal.dark else '#d82930'
+        elif name == 'Lower Limit':
+            color = '#42ce84' if pal.dark else '#168344'
+        else:
+            color = '#c4a7ff' if pal.dark else '#7243ad'
+        limit_values.append(value)
+        style = dict(line_kw, color=color, label=lab(name), zorder=3.6)
+        text = str(value).removesuffix(".0")
+        kw = dict(label_kw, color=color)
+        if center is not None:
+            end = center + width / 2
+            ax.plot([center - width / 2, end], [value, value], **style)
+            ax.annotate(text, (end, value), xytext=(3, 0), ha="left", va="center", **kw)
+        elif spec.limit_axis == "X":
+            ax.axvline(value, **style)
+            ax.annotate(text, (value, 1), xycoords=ax.get_xaxis_transform(),
+                        xytext=(0, -3), ha="center", va="top", **kw)
+        else:
+            ax.axhline(value, **style)
+            ax.annotate(text, (1, value), xycoords=ax.get_yaxis_transform(),
+                        xytext=(-3, 0), ha="right", va="center", **kw)
+    if not spec.x_ticks:
+        for x in spec.ref_x:
+            ax.axvline(x, **line_kw)
+            ax.annotate(str(x).removesuffix(".0"), (x, 1), xycoords=ax.get_xaxis_transform(),
+                        xytext=(0, -3), va="top", ha="center", **label_kw)
+    if not spec.y_ticks:
+        for y in spec.ref_y:
+            ax.axhline(y, **line_kw)
+            ax.annotate(str(y).removesuffix(".0"), (1, y), xycoords=ax.get_yaxis_transform(),
+                        xytext=(-3, 0), va="center", ha="right", **label_kw)
+
     if spec.x_ticks:
         ax.set_xticks([t[0] for t in spec.x_ticks])
         labels = [t[1] for t in spec.x_ticks]
@@ -339,9 +383,13 @@ def render(spec: O.PlotSpec, fig: Figure, pal: Palette) -> None:
 
     # Minitab Pareto secondary percentage Y-axis (0% - 100%)
     if spec.pareto_total and spec.pareto_total > 0:
-        ax.set_ylim(0.0, spec.pareto_total * 1.12)
+        total = spec.pareto_total
+        y_values = [*spec.ref_y, *limit_values]
+        bottom = min(0.0, min(y_values, default=0.0) * 1.05)
+        top = max(total * 1.12, max(y_values, default=0.0) * 1.05)
+        ax.set_ylim(bottom, top)
         ax2 = ax.twinx()
-        ax2.set_ylim(0.0, 112.0)
+        ax2.set_ylim(100 * bottom / total, 100 * top / total)
         ax2.set_yticks([0, 20, 40, 60, 80, 100])
         ax2.set_yticklabels(["0%", "20%", "40%", "60%", "80%", "100%"], fontfamily=fonts, fontsize=st.tick_size)
         ax2.tick_params(colors=cols["muted"], labelsize=st.tick_size)
@@ -352,7 +400,7 @@ def render(spec: O.PlotSpec, fig: Figure, pal: Palette) -> None:
                 s.set_visible(False)
         ax2.grid(False)
 
-    show_legend = (spec.legend or st.legend_pos != "best") and st.legend_pos != "none" and bool(labelled)
+    show_legend = (bool(limit_values) or spec.legend or st.legend_pos != "best") and st.legend_pos != "none" and bool(labelled)
     if show_legend:
         if st.legend_pos == "outside right":
             leg = ax.legend(

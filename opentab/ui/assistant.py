@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (
     QDialog,
     QDoubleSpinBox,
     QFrame,
+    QFormLayout,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -84,6 +85,16 @@ class AssistantDialog(QDialog):
             self.p = Params.new(b.base_kind)
         else:
             self.p = Params()
+        if b.key in ("gage_rr", "attribute_analysis"):
+            attr = b.key == "attribute_analysis"
+            names = ("Results", "Test Items", "Appraisers") if attr else ("Measurements", "Parts", "Operators")
+            result, self.p.c, self.p.d = [self.ws.find(name) for name in names]
+            if result is not None and (attr or self.ws.cols[result].numeric):
+                self.p.a = [result]
+            if attr:
+                st = self.ws.find("Standards")
+                if st is not None and self.ws.cols[st].used_len():
+                    self.p.b = [st]
         if b.key == "ba_spc_xbarr":
             self.p.subgroup = 5
         elif b.key == "cc_xbarr":
@@ -101,6 +112,8 @@ class AssistantDialog(QDialog):
 
     # ------------------------------------------------------------------ UI construction
     def _rebuild(self):
+        self.good_value = None
+        self._good_columns = None
         if self.body_host is not None:
             self.root_lay.removeWidget(self.body_host)
             discard(self.body_host)
@@ -121,7 +134,9 @@ class AssistantDialog(QDialog):
         v.addWidget(sub)
 
         # Decision-tree branch cards
-        if len(self.topic.branches) > 1:
+        if self.topic.key == "msa":
+            v.addLayout(self._msa_choices())
+        elif len(self.topic.branches) > 1:
             cols_per_row = 2 if len(self.topic.branches) <= 4 else 3
             grid = QGridLayout()
             grid.setSpacing(8)
@@ -153,7 +168,9 @@ class AssistantDialog(QDialog):
         if self.active_slot >= len(self.cur_slots):
             self.active_slot = 0
 
-        if "doe_builder" in self.branch.options:
+        if "msa_plan" in self.branch.options:
+            v.addWidget(self._msa_planner(), 1)
+        elif "doe_builder" in self.branch.options:
             v.addWidget(self._build_doe_planner(), 1)
         elif self.cur_slots:
             row = QHBoxLayout()
@@ -184,7 +201,7 @@ class AssistantDialog(QDialog):
             v.addLayout(row, 1)
             self._refresh_slots()
 
-        if self.branch.options and "doe_builder" not in self.branch.options:
+        if self.branch.options and not {"doe_builder", "msa_plan"}.intersection(self.branch.options):
             grp = QGroupBox("Assistant Parameters & Targets")
             self.opt_lay = QVBoxLayout(grp)
             self.opt_lay.setSpacing(6)
@@ -212,6 +229,8 @@ class AssistantDialog(QDialog):
         cancel.clicked.connect(self.reject)
         btns.addWidget(cancel)
         run_btn = QPushButton("Create DOE Worksheet  ▸" if "doe_builder" in self.branch.options else "Run Assistant  ▸")
+        if "msa_plan" in self.branch.options:
+            run_btn.setText("Create Worksheet  ▸")
         run_btn.setObjectName("primary")
         run_btn.setDefault(True)
         run_btn.clicked.connect(self._execute)
@@ -219,6 +238,94 @@ class AssistantDialog(QDialog):
         v.addLayout(btns)
 
         self.root_lay.addWidget(self.body_host)
+
+    def _msa_choices(self):
+        grid = QGridLayout()
+        grid.setSpacing(6)
+        for col, title in enumerate(("Measurement · numeric readings", "Appraisal · category ratings")):
+            header = QLabel(title)
+            header.setObjectName("h2")
+            grid.addWidget(header, 0, col)
+            grid.setColumnStretch(col, 1)
+        positions = {"gage_plan": (1, 0), "gage_rr": (2, 0), "attribute_plan": (1, 1),
+                     "attribute_analysis": (2, 1), "gage_bias": (3, 0)}
+        for i, branch in enumerate(self.topic.branches):
+            row, col = positions[branch.key]
+            prefix = {1: "Set up", 2: "Analyze", 3: "Additional check"}[row]
+            button = QPushButton(prefix + "  ·  " + branch.title.replace("&", "&&"))
+            button.setObjectName("welcomeCard")
+            button.setAutoDefault(False)
+            button.setToolTip(branch.when_to_use)
+            if i == self.branch_idx:
+                button.setStyleSheet(f"QPushButton#welcomeCard {{background: {self.pal.accent_soft}; border: 2px solid {self.pal.accent}; font-weight: bold;}}")
+            button.clicked.connect(lambda _, idx=i: self._select_branch(idx))
+            grid.addWidget(button, row, col)
+        more = QPushButton("More information…")
+        more.setAutoDefault(False)
+        more.clicked.connect(self._msa_help)
+        grid.addWidget(more, 3, 1)
+        return grid
+
+    def _msa_help(self):
+        from PyQt6.QtWidgets import QMessageBox
+        QMessageBox.information(self, self.branch.title, self.branch.when_to_use + "\n\n"
+            "Worksheet setup creates a new sheet. Enter the measurements or ratings in run order, then reopen Assistant → Measurement Systems Analysis.\n\n"
+            "Trial IDs may differ by appraiser and item. Retests need a distinct trial ID. Supply a consistent known standard for each item to assess accuracy. "
+            "Leave Standards empty to measure consistency only. If trial IDs are absent, occurrence order within each item and appraiser defines the trials.")
+
+    def _msa_planner(self):
+        attr = self.branch.key == "attribute_plan"
+        box = QWidget()
+        form = QFormLayout(box)
+        form.setVerticalSpacing(6)
+        self.plan_controls = {}
+        def number(key, label, default, lo, hi):
+            spin = QSpinBox()
+            spin.setRange(lo, hi)
+            spin.setValue(default)
+            form.addRow(label, spin)
+            self.plan_controls[key] = spin.value
+            return spin
+        def text(key, label, hint):
+            edit = QLineEdit()
+            edit.setPlaceholderText(hint)
+            form.addRow(label, edit)
+            self.plan_controls[key] = edit.text
+        text("msa_name", "Worksheet name", "Attribute Agreement" if attr else "Gage R&R")
+        n = number("items", "Test items" if attr else "Parts", 50 if attr else 10, 2, 10000)
+        m = number("people", "Appraisers" if attr else "Operators", 3, 1 if attr else 2, 100)
+        t = number("trials", "Trials per person", 2, 1 if attr else 2, 100)
+        text("names", "Names", "Optional, comma-separated · defaults to 1, 2, 3, …")
+        text("ids", "Item IDs" if attr else "Part IDs", "Optional, comma-separated · defaults to 1, 2, 3, …")
+        if attr:
+            text("standards", "Known standards", "Optional, one per item in ID order, e.g. Pass, Fail, Pass")
+        order = QComboBox()
+        order.addItem("Randomize within each person and trial", "within")
+        order.addItem("Randomize all runs", "all")
+        order.addItem("Standard order (no randomization)", "fixed")
+        form.addRow("Run order", order)
+        self.plan_controls["order"] = order.currentData
+        seed = number("msa_seed", "Random seed", 0, 0, 2147483647)
+        seed.setSpecialValueText("Automatic")
+        self.plan_controls["msa_seed"] = lambda: seed.value() or None
+        shuffle = QCheckBox("Randomize person sequence within each trial")
+        store = QCheckBox("Store standard run order")
+        self.plan_controls.update(shuffle_people=shuffle.isChecked, std_order=store.isChecked)
+        form.addRow(shuffle)
+        form.addRow(store)
+        order.currentIndexChanged.connect(lambda idx: (shuffle.setEnabled(idx == 0), seed.setEnabled(idx != 2)))
+        total = QLabel()
+        total.setObjectName("h2")
+        def count():
+            total.setText(f"{n.value() * m.value() * t.value():,} runs in a new worksheet")
+        for field in (n, m, t):
+            field.valueChanged.connect(count)
+        count()
+        form.addRow(total)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(box)
+        return scroll
 
     # ------------------------------------------------------------------ DOE planner widget
     def _build_doe_planner(self) -> QWidget:
@@ -366,6 +473,29 @@ class AssistantDialog(QDialog):
             self.slot_box.addWidget(f)
         self.slot_box.addStretch(1)
         self._refresh_collist()
+        self._refresh_good_values()
+
+    def _refresh_good_values(self):
+        if self.good_value is None:
+            return
+        columns = (tuple(self.p.a), tuple(self.p.b))
+        if self._good_columns == columns:
+            return
+        self._good_columns = columns
+        from ..msa import good_choices
+        choices = good_choices(self.ws, self.p)
+        box = self.good_value
+        box.clear()
+        box.setEnabled(len(choices) == 2)
+        if len(choices) == 2:
+            box.addItem("Select the acceptable value…", None)
+            for value in choices:
+                box.addItem(value, value)
+            self.good_hint.setText("This selection determines which errors are false accepts and false rejects.")
+        else:
+            box.addItem("Not applicable", None)
+            self.good_hint.setText("Select appraisal results and known standards to calculate acceptance errors."
+                                   if not choices else "Acceptance errors require two categories. General agreement remains available.")
 
     def _activate_slot(self, si: int):
         self.active_slot = si
@@ -404,6 +534,29 @@ class AssistantDialog(QDialog):
     # ------------------------------------------------------------------ Option controls
     def _populate_options(self):
         opts = self.branch.options
+        if "msa_trial" in opts:
+            row = QHBoxLayout()
+            row.addWidget(QLabel("Trial IDs:"))
+            self.trial_column = QComboBox()
+            self.trial_column.addItem("Infer from row order", None)
+            for idx, col in enumerate(self.ws.cols):
+                self.trial_column.addItem(col.name or f"C{idx+1}", idx)
+                if col.name.strip().lower() == "trials":
+                    self.trial_column.setCurrentIndex(idx+1)
+            self.trial_column.setToolTip("Use the recorded trial IDs. Unequal trials and additional retests are supported.")
+            row.addWidget(self.trial_column, 1)
+            self.opt_lay.addLayout(row)
+            good_row = QHBoxLayout()
+            good_row.addWidget(QLabel("Value of good or acceptable items:"))
+            self.good_value = QComboBox()
+            self.good_value.setObjectName("msaGoodValue")
+            good_row.addWidget(self.good_value, 1)
+            self.opt_lay.addLayout(good_row)
+            self.good_hint = QLabel()
+            self.good_hint.setObjectName("muted")
+            self.good_hint.setWordWrap(True)
+            self.opt_lay.addWidget(self.good_hint)
+            self._refresh_good_values()
         if "stacked" in opts:
             cb = QCheckBox("Measurements are stacked in one column (with a Stage / Group column)")
             cb.setChecked(self.p.stacked)
@@ -583,6 +736,17 @@ class AssistantDialog(QDialog):
     def _execute(self):
         self._set_error(None)
         run_extra = dict(self.extra)
+        if "msa_plan" in self.branch.options:
+            run_extra = {key: get() for key, get in self.plan_controls.items()}
+        if "msa_trial" in self.branch.options:
+            run_extra["trial_col"] = self.trial_column.currentData()
+            if self.good_value.isEnabled():
+                value = self.good_value.currentData()
+                if value is None:
+                    self._set_error("Select the value of good or acceptable items before running the analysis.")
+                    self.good_value.setFocus()
+                    return
+                run_extra["good_value"] = value
         if "doe_builder" in self.branch.options:
             parsed_factors = []
             seen = set()
@@ -613,6 +777,12 @@ class AssistantDialog(QDialog):
             return
 
         if new_ws is not None:
+            if "msa_plan" in self.branch.options:
+                names = {sheet.name.casefold() for sheet in self.win.project.sheets}
+                base, suffix = new_ws.name, 2
+                while new_ws.name.casefold() in names:
+                    new_ws.name = f"{base} {suffix}"
+                    suffix += 1
             self.win.push_history()
             self.win.project.sheets.append(new_ws)
             self.win.sheet = len(self.win.project.sheets) - 1
@@ -620,5 +790,7 @@ class AssistantDialog(QDialog):
 
         self.win.last_command = ("assistant", self.topic.key)
         self.win.add_output(title, blocks)
+        if "msa_plan" in self.branch.options:
+            self.win.set_view("sheet")
         self.win.notify(f"Completed {title}")
         self.accept()

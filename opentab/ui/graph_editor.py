@@ -26,6 +26,8 @@ from PyQt6.QtWidgets import (
 
 from .. import output as O
 from .. import plotting
+from .limit_source import limit_source
+from ..analysis.graphs import column_limit
 
 
 class ColorSwatchButton(QPushButton):
@@ -106,6 +108,10 @@ class GraphStyleDialog(QDialog):
         self.tabs.addTab(self._build_colors_tab(), "Colors && Palette")
         self.tabs.addTab(self._build_fonts_tab(), "Fonts && Labels")
         self.tabs.addTab(self._build_polish_tab(), "Layout && Polish")
+        self.ref_tab = None
+        if spec.pie is None and not (spec.x_ticks and spec.y_ticks):
+            self.ref_tab = self._build_refs_tab()
+            self.tabs.addTab(self.ref_tab, "Reference Lines")
         body.addWidget(self.tabs, 0)
 
         # Right side: Live Matplotlib preview card
@@ -153,6 +159,85 @@ class GraphStyleDialog(QDialog):
         return self.work_spec.style
 
     # ------------------------------------------------------------------ Tab 1: Colors & Palette
+    def _build_refs_tab(self):
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        hint = QLabel("Use displayed axis units, separated by spaces or commas. Clear a field to remove its lines. Only this graph changes.")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        self.limit_fields = {}
+        self.limit_sources = {}
+        self.limit_sheet = getattr(self.orig_spec, '_limit_sheet', lambda: None)()
+        spec = self.work_spec
+        if spec.x_ticks:
+            order = QLabel("One shared value or one per group, left to right. Use * to skip.\n" +
+                           " → ".join(str(name) for _, name in spec.x_ticks))
+            order.setWordWrap(True)
+            order.setMaximumHeight(75)
+            order.setToolTip(order.text())
+            layout.addWidget(order)
+        for key, title in (("lower_limit", "Lower limit"), ("upper_limit", "Upper limit")):
+            field = QLineEdit(getattr(spec, key))
+            field.setClearButtonEnabled(True)
+            field.setPlaceholderText("Optional")
+            self.limit_fields[key] = field
+            layout.addWidget(QLabel(f"{title} ({spec.limit_axis}):"))
+            row = QHBoxLayout()
+            if self.limit_sheet is not None:
+                combo = limit_source(self.limit_sheet, bool(getattr(spec, '_limit_groups', ())))
+                self.limit_sources[key] = combo
+                combo.currentIndexChanged.connect(self._update_refs)
+                row.addWidget(combo, 1)
+            row.addWidget(field, 1)
+            layout.addLayout(row)
+            field.textChanged.connect(self._update_refs)
+        self.ref_fields = {}
+        for axis, direction, ticks in (("X", "vertical", self.work_spec.x_ticks),
+                                       ("Y", "horizontal", self.work_spec.y_ticks)):
+            if ticks:
+                continue
+            attr = "ref_" + axis.lower()
+            values = getattr(self.work_spec, attr)
+            field = QLineEdit(", ".join(map(str, values)))
+            field.setPlaceholderText("e.g. 9.5, 10, 10.5")
+            field.setClearButtonEnabled(True)
+            self.ref_fields[attr] = field
+            layout.addWidget(QLabel(f"{axis} ({direction}):"))
+            layout.addWidget(field)
+            field.textChanged.connect(self._update_refs)
+        self.ref_error = QLabel()
+        self.ref_error.setWordWrap(True)
+        layout.addWidget(self.ref_error)
+        layout.addStretch(1)
+        return tab
+
+    def _update_refs(self):
+        try:
+            parsed = {key: O.reference_values(field.text(), key[-1].upper())
+                      for key, field in self.ref_fields.items()}
+            from dataclasses import replace
+            limits = {key: field.text() for key, field in self.limit_fields.items()}
+            for key, combo in self.limit_sources.items():
+                col, ordered = combo.currentData()
+                self.limit_fields[key].setVisible(col is None)
+                if col is not None:
+                    limits[key] = column_limit(self.limit_sheet, self.work_spec, col, ordered)
+            replace(self.work_spec, **limits).limit_segments()
+            parsed.update(limits)
+        except ValueError as exc:
+            self.ref_error.setText(str(exc))
+            return
+        self.ref_error.clear()
+        for key, values in parsed.items():
+            setattr(self.work_spec, key, values)
+        self._refresh_preview()
+
+    def accept(self):
+        if self.ref_tab is not None and self.ref_error.text():
+            self.tabs.setCurrentWidget(self.ref_tab)
+            return
+        super().accept()
+
     def _build_colors_tab(self) -> QWidget:
         w = QWidget()
         w.setObjectName("optScrollContent")
@@ -355,6 +440,10 @@ class GraphStyleDialog(QDialog):
         return w
 
     # ------------------------------------------------------------------ Tab 3: Layout & Polish
+    def _toggle_mean(self, enabled):
+        self.work_spec.show_mean = enabled
+        self._refresh_preview()
+
     def _build_polish_tab(self) -> QWidget:
         w = QWidget()
         w.setObjectName("optScrollContent")
@@ -368,6 +457,11 @@ class GraphStyleDialog(QDialog):
 
         form = QFormLayout()
         form.setSpacing(8)
+        if self.work_spec.box_mean is not None:
+            self.cb_mean = QCheckBox("Show mean")
+            self.cb_mean.setChecked(self.work_spec.show_mean)
+            self.cb_mean.toggled.connect(self._toggle_mean)
+            form.addRow(self.cb_mean)
         self.sp_line = self._dspin(self.st.line_scale, 0.4, 3.0, 0.1, 2, " ×", "line_scale")
         form.addRow("Line thickness:", self.sp_line)
 
@@ -535,6 +629,11 @@ class GraphStyleDialog(QDialog):
             target.x_label = self.work_spec.x_label
             target.y_label = self.work_spec.y_label
             target.height = self.work_spec.height
+            target.show_mean = self.work_spec.show_mean
+            target.lower_limit = self.work_spec.lower_limit
+            target.upper_limit = self.work_spec.upper_limit
+            target.ref_x = self.work_spec.ref_x
+            target.ref_y = self.work_spec.ref_y
         st = self.work_spec.style.clone()
         if style_only:
             st.subtitle = target.style.subtitle if target.style else ""

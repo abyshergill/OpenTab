@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -92,6 +93,8 @@ def build_qpalette(p: Palette):
 
 
 def stylesheet(p: Palette) -> str:
+    icons = (Path(__file__).resolve().parent.parent / "assets" / "icons").as_posix()
+    check_fill = "#4f46e5" if p.dark else p.accent
     return f"""
     QWidget {{ color: {p.text}; font-size: 13px; }}
     QMainWindow, QDialog {{ background: {p.bg}; }}
@@ -161,6 +164,23 @@ def stylesheet(p: Palette) -> str:
         selection-background-color: {p.accent_soft}; selection-color: {p.text}; outline: none; padding: 2px; }}
     QCheckBox, QRadioButton {{ background: transparent; color: {p.text}; spacing: 7px; padding: 2px 0px; }}
     QCheckBox:disabled, QRadioButton:disabled {{ color: {p.disabled_text}; }}
+    /* Do not rely on the platform drawing a native checkbox on a transparent panel. */
+    QCheckBox::indicator {{
+        width: 14px; height: 14px; border-radius: 4px;
+        border: 2px solid {p.muted}; background-color: {p.card};
+    }}
+    QCheckBox::indicator:unchecked:hover, QCheckBox::indicator:unchecked:focus {{
+        border-color: {p.accent}; background-color: {p.accent_soft};
+    }}
+    QCheckBox::indicator:checked, QCheckBox::indicator:indeterminate {{
+        border-color: {p.accent}; background-color: {check_fill};
+    }}
+    QCheckBox::indicator:checked {{ image: url("{icons}/checkbox-tick.png"); }}
+    QCheckBox::indicator:indeterminate {{ image: url("{icons}/checkbox-dash.png"); }}
+    QCheckBox::indicator:checked:hover, QCheckBox::indicator:checked:focus {{ border-color: {p.text}; }}
+    QCheckBox::indicator:disabled {{ border-color: {p.disabled_text}; }}
+    QCheckBox::indicator:unchecked:disabled {{ background-color: {p.panel}; }}
+    QCheckBox::indicator:checked:disabled, QCheckBox::indicator:indeterminate:disabled {{ background-color: #58617d; }}
     QGroupBox {{
         background: {p.panel}; border: 1px solid {p.border}; border-radius: 10px;
         margin-top: 10px; padding: 12px 10px 10px 10px; font-weight: 600; color: {p.text}; }}

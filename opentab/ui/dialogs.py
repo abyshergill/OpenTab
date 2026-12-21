@@ -31,6 +31,7 @@ from PyQt6.QtWidgets import (
 
 from ..analysis import COL_STATS, Kind, Params, has_groups, slots
 from ..data import Worksheet
+from .limit_source import limit_source
 from .common import clear_layout, discard
 
 K = Kind
@@ -342,6 +343,43 @@ class AnalysisDialog(QDialog):
         self.opt_layout = QVBoxLayout(grp)
         self.opt_layout.setSpacing(6)
         self._build_options()
+        if variants:
+            limits = QHBoxLayout()
+            grouped = self.kind in (K.BarChart, K.Boxplot, K.IntervalPlot, K.IndividualValue)
+            for attr, label, example in (("lower_limit", "Lower limit", "30, 35, 32, 38"),
+                                         ("upper_limit", "Upper limit", "75, 85, 68, 92")):
+                field = QLineEdit(getattr(self.p, attr))
+                field.setPlaceholderText(example if grouped else "Optional")
+                field.setClearButtonEnabled(True)
+                field.setToolTip("One value for all groups or one per group from left to right. Use * to skip." if grouped else "Optional limit in displayed axis units")
+                field.textChanged.connect(lambda value, key=attr: setattr(self.p, key, value))
+                limits.addWidget(QLabel(label + (" (X):" if self.kind == K.Histogram else " (Y):")))
+                by_rows = self.kind == K.BarChart or (grouped and has_groups(self.kind, self.p.variant))
+                source = limit_source(self.ws, by_rows, getattr(self.p, attr + '_col'),
+                                      getattr(self.p, attr + '_ordered'))
+                def choose(_, key=attr, combo=source, manual=field):
+                    col, ordered = combo.currentData()
+                    setattr(self.p, key + '_col', col)
+                    setattr(self.p, key + '_ordered', ordered)
+                    manual.setVisible(col is None)
+                source.currentIndexChanged.connect(choose)
+                choose(0)
+                limits.addWidget(source, 1)
+                limits.addWidget(field, 1)
+            self.opt_layout.addLayout(limits)
+            refs = QHBoxLayout()
+            refs.addWidget(QLabel("Reference lines:"))
+            for axis in ("X", "Y"):
+                if axis == "X" and self.kind in (K.BarChart, K.Boxplot, K.IntervalPlot, K.IndividualValue):
+                    continue
+                attr = "ref_" + axis.lower()
+                field = QLineEdit(getattr(self.p, attr))
+                field.setPlaceholderText("e.g. 9.5, 10, 10.5")
+                field.setToolTip("Use displayed axis units. Separate values with spaces or commas. Applies to all generated panels.")
+                field.textChanged.connect(lambda value, key=attr: setattr(self.p, key, value))
+                refs.addWidget(QLabel(axis + (" (vertical)" if axis == "X" else " (horizontal)")))
+                refs.addWidget(field, 1)
+            self.opt_layout.addLayout(refs)
         v.addWidget(grp)
 
         self.err = QFrame()
@@ -599,7 +637,9 @@ class AnalysisDialog(QDialog):
             self._check("Show histogram with fitted normal curve", "flag1")
         elif k in (K.Tally, K.Covariance, K.KruskalWallis, K.RunChart, K.CChart, K.Pareto):
             self._none("No additional parameters required.")
-        elif k in (K.TimeSeriesPlot, K.LinePlot, K.Boxplot, K.IndividualValue, K.MatrixPlot, K.PieChart):
+        elif k == K.Boxplot:
+            self._check("Show mean", "show_mean")
+        elif k in (K.TimeSeriesPlot, K.LinePlot, K.IndividualValue, K.MatrixPlot, K.PieChart):
             self._none()
         elif k == K.OneSampleZ:
             self._num("Known standard deviation (σ)", "sigma", 1e-9, 1e12, 0.1, 6)

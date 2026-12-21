@@ -68,9 +68,11 @@ class PlotCanvas(FigureCanvasQTAgg):
     def wheelEvent(self, ev):
         ev.ignore()  # let the session scroll smoothly
 
-    def customize(self):
+    def customize(self, *, references=False):
         siblings = self.card.plot_canvases if self.card is not None else [self]
         dlg = GraphStyleDialog(self.window(), self.spec, self.pal, sibling_count=len(siblings))
+        if references and dlg.ref_tab is not None:
+            dlg.tabs.setCurrentWidget(dlg.ref_tab)
         if dlg.exec():
             dlg.apply_to(self.spec, style_only=False)
             if dlg.apply_all and len(siblings) > 1:
@@ -104,6 +106,8 @@ class PlotCanvas(FigureCanvasQTAgg):
     def _menu(self, pos):
         m = QMenu(self)
         m.addAction("Customize colors && fonts…", self.customize)
+        if self.spec.pie is None and not (self.spec.x_ticks and self.spec.y_ticks):
+            m.addAction("Reference Lines / Limits…", lambda: self.customize(references=True))
         pal_menu = m.addMenu("Quick color scheme")
         for key, (label, _) in O.COLOR_PRESETS.items():
             act = pal_menu.addAction(label, lambda k=key: self._quick_scheme(k))

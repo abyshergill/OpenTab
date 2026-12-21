@@ -41,7 +41,7 @@ ASSISTANT_TOPICS: dict[str, AssistantTopic] = {
         key="msa",
         menu_title="Measurement Systems Analysis (MSA)…",
         heading="Assistant · Measurement Systems Analysis (MSA)",
-        prompt="Choose the type of measurement study to evaluate gage precision, operator reproducibility, or bias.",
+        prompt="Choose measurement or appraisal data, then set up a study or analyze an existing worksheet.",
         branches=(
             AssistantBranch(
                 "gage_rr",
@@ -61,6 +61,20 @@ ASSISTANT_TOPICS: dict[str, AssistantTopic] = {
                 (("a", "Repeated gage readings", False, True),),
                 ("mu0", "conf"),
             ),
+            AssistantBranch(
+                "gage_plan", "Gage R&R Worksheet", "Set up study",
+                "Create a crossed study. Each operator measures every part in each trial.",
+                options=("msa_plan",)),
+            AssistantBranch(
+                "attribute_plan", "Attribute Agreement Worksheet", "Set up study",
+                "Create a rating worksheet. Each appraiser assesses every test item in each trial.",
+                options=("msa_plan",)),
+            AssistantBranch(
+                "attribute_analysis", "Attribute Agreement Analysis", "Analyze data",
+                "Use one row per rating. Standards are optional. Ratings are treated as categories, not ordered scores.",
+                slots=(("a", "Results / ratings", False, False), ("c", "Test items", False, False),
+                       ("d", "Appraisers", False, False), ("b", "Standards (optional)", False, False)),
+                options=("msa_trial", "conf")),
         ),
     ),
     "capability": AssistantTopic(
@@ -419,6 +433,12 @@ def run_assistant_branch(
     Returns `(output_title, output_blocks, created_worksheet_or_None)`.
     """
     extra = extra or {}
+
+    if branch_key in ("gage_plan", "attribute_plan", "attribute_analysis"):
+        from . import msa
+        if branch_key == "attribute_analysis":
+            return msa.analyze(ws, p, extra.get("trial_col"), extra.get("good_value"))
+        return msa.plan(branch_key == "attribute_plan", extra)
 
     # 1. DOE -> Plan and Create
     if branch_key == "doe_create_2k":

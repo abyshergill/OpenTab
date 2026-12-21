@@ -313,6 +313,15 @@ class Params:
     variant: int = 0      # graph gallery choice (index into Kind.variants)
     overlay: bool = False  # overlay several Y variables on a single graph
     bars_fn: bool = False  # bar chart: bars show a function of a variable instead of counts
+    show_mean: bool = False
+    lower_limit_col: int | None = None
+    upper_limit_col: int | None = None
+    lower_limit_ordered: bool = False
+    upper_limit_ordered: bool = False
+    lower_limit: str = ""
+    upper_limit: str = ""
+    ref_x: str = ""
+    ref_y: str = ""
     tolerance: str = ""    # Gage R&R process tolerance (USL - LSL)
 
     @staticmethod
